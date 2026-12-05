@@ -200,8 +200,7 @@
     }
   }
   function readStorage(key, fallback) {
-    const fromManager = readSecret(key, void 0);
-    if (fromManager !== void 0) return fromManager;
+    if (hasGmStorage()) return readSecret(key, fallback);
     try {
       const raw = window.localStorage.getItem(`karakeep:${key}`);
       return raw ? JSON.parse(raw) : fallback;

@@ -87,6 +87,15 @@ test("credentials are written through GM storage", () => {
   );
 });
 
+test("manager storage wins even when the key is missing", () => {
+  withGmStorage({ get: (_key, fallback) => fallback, set: () => {} }, () => {
+    withLocalStorage({ "karakeep:karakeep.saved": '{"stale":true}' }, () => {
+      // A stale page-visible copy must not resurface once grants exist.
+      assert.deepEqual(readStorage("karakeep.saved", {}), {});
+    });
+  });
+});
+
 test("hasGmStorage requires both read and write", () => {
   withGmStorage({ get: () => undefined, set: undefined }, () => {
     assert.equal(hasGmStorage(), false);

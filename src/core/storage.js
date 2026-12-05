@@ -38,8 +38,10 @@ export function writeSecret(key, value) {
 }
 
 export function readStorage(key, fallback) {
-  const fromManager = readSecret(key, undefined);
-  if (fromManager !== undefined) return fromManager;
+  // When the manager provides storage it is the only source of truth; falling
+  // through to localStorage would resurrect a stale copy (e.g. one written
+  // before grants were granted).
+  if (hasGmStorage()) return readSecret(key, fallback);
 
   try {
     const raw = window.localStorage.getItem(`karakeep:${key}`);
