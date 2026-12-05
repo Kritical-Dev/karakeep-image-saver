@@ -1,0 +1,10 @@
+{
+  "printWidth": 80,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "*.md",
+    "karakeep-image-saver.user.js",
+    "package-lock.json",
+    "archive"
+  ]
+}

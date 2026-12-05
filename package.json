@@ -1,0 +1,24 @@
+{
+  "name": "karakeep-image-saver",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Userscript that saves images from supported sites to Karakeep with one click.",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node --test test/*.test.js",
+    "lint": "oxlint src test build.mjs",
+    "format": "oxfmt src test build.mjs",
+    "format:check": "oxfmt --check src test build.mjs",
+    "verify": "npm run lint && npm run format:check && npm test && npm run check"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "oxfmt": "^0.72.0",
+    "oxlint": "^1.87.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
