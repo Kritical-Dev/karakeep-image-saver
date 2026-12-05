@@ -207,6 +207,11 @@ test("Pinterest board name helpers clean dropdowns, picker rows, and toasts incl
     "Minimalism",
   );
   assert.equal(cleanBoardName("UI Design Save"), "UI Design");
+  assert.equal(
+    cleanBoardName("Select a board to save to: Casual/Street Outfits"),
+    "Casual/Street Outfits",
+  );
+  assert.equal(cleanBoardName("save-button-container"), "");
   assert.equal(cleanBoardName("Save"), "");
   assert.equal(cleanBoardName("Create board"), "");
 
@@ -291,11 +296,29 @@ test("pinterest.observeNativeSave detects direct Save clicks and board picker se
   const portalRow = {
     nodeType: 1,
     tagName: "DIV",
+    parentElement: null,
     getAttribute: (name) =>
       name === "data-test-id" ? "board-row-Illustrations" : null,
     querySelector: () => null,
     childNodes: [{ nodeType: 3, nodeValue: "Illustrations" }],
     closest: (sel) => (sel.includes("board-row-") ? portalRow : null),
+  };
+  const portalSaveContainer = {
+    nodeType: 1,
+    tagName: "DIV",
+    parentElement: portalRow,
+    textContent: "Save",
+    getAttribute: (name) =>
+      name === "data-test-id" ? "board-row-save-button-container" : null,
+    closest: () => null,
+  };
+  const portalSaveButton = {
+    nodeType: 1,
+    tagName: "BUTTON",
+    parentElement: portalSaveContainer,
+    textContent: "Save",
+    getAttribute: (name) => (name === "aria-label" ? "save" : null),
+    closest: () => null,
   };
 
   globalThis.document = {
@@ -326,14 +349,32 @@ test("pinterest.observeNativeSave detects direct Save clicks and board picker se
     clickHandler({ button: 0, target: alreadySavedButton });
     assert.equal(events.length, 1);
 
-    // Opening the board dropdown remembers the pin, then clicking a portal row
-    // syncs to that chosen board ("Illustrations").
+    // Opening the board dropdown remembers the pin, then clicking the nested
+    // Save button inside `board-row-save-button-container` resolves the outer
+    // `board-row-Illustrations` instead of naming the list "save-button-container".
     clickHandler({ button: 0, target: boardDropdown });
     assert.equal(events.length, 1);
-    clickHandler({ button: 0, target: portalRow });
+    clickHandler({ button: 0, target: portalSaveButton });
     assert.equal(events.length, 2);
     assert.equal(events[1].img, pinImg);
     assert.equal(events[1].listName, "Illustrations");
+
+    // Re-opening the board dropdown and clicking the row itself also works.
+    const secondBoardRow = {
+      nodeType: 1,
+      tagName: "DIV",
+      parentElement: null,
+      getAttribute: (name) =>
+        name === "data-test-id" ? "board-row-Books" : null,
+      querySelector: () => null,
+      childNodes: [{ nodeType: 3, nodeValue: "Books" }],
+      closest: () => null,
+    };
+    clickHandler({ button: 0, target: boardDropdown });
+    clickHandler({ button: 0, target: secondBoardRow });
+    assert.equal(events.length, 3);
+    assert.equal(events[2].img, pinImg);
+    assert.equal(events[2].listName, "Books");
 
     stop();
   } finally {

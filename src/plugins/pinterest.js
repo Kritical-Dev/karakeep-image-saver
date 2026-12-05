@@ -27,19 +27,28 @@ const NATIVE_SAVE_BUTTON = [
   '[data-test-id="save-button"]',
   '[data-test-id="pin-save-button"]',
   '[data-test-id="closeup-save-button"]',
-].join(", ");
-const BOARD_DROPDOWN_BUTTON = [
-  '[data-test-id="board-dropdown-select-button"]',
   '[data-test-id="board-dropdown-save-button"]',
+].join(", ");
+const BOARD_DROPDOWN_TRIGGER = [
+  '[data-test-id="PinBetterSaveDropdown"]',
+  '[data-test-id="board-dropdown-select-button"]',
   '[data-test-id="best-board-picker-button"]',
   '[data-test-id="board-picker-button"]',
-  '[data-test-id="PinBetterSaveDropdown"]',
   '[aria-label*="Select a board"]',
+].join(", ");
+const BOARD_NAME_SOURCE = [
+  '[data-test-id="board-selection-item-selected"]',
+  BOARD_DROPDOWN_TRIGGER,
+  '[data-test-id="board-dropdown-save-button"]',
   '[aria-label^="Save to "]',
 ].join(", ");
-const BOARD_PICKER_ROW = [
-  '[data-test-id^="board-row-"]',
+const BOARD_ROW_SUBCONTROL =
+  /^board-row-(?:save-button-container|save-button|save|title|subtitle|icon|image|thumbnail|lock|secret)$/i;
+const BOARD_PICKER_LISTITEM = [
   '[data-test-id="board-picker-row"]',
+  '[data-test-id="boardWithoutSection"]',
+  '[data-test-id="boardWithSection"]',
+  '[data-test-id="board-picker-flyout"] [role="listitem"]',
   '[data-test-id="board-picker"] [role="listitem"]',
   '[data-test-id="board-picker"] [role="option"]',
   '[data-test-id="board-dropdown-popover"] [role="listitem"]',
@@ -56,6 +65,8 @@ const NON_BOARD_LABELS = new Set([
   "saving",
   "saving...",
   "saving…",
+  "save-button-container",
+  "save button container",
   "create board",
   "quick save",
   "select a board",
@@ -252,7 +263,7 @@ export function cleanBoardName(raw) {
     .replace(/\s+/g, " ")
     .trim()
     .replace(
-      /^(?:saved to|save to|select a board(?: you want to save to)?\s*:?|board\s*:)\s*/i,
+      /^(?:saved to|save to|select a board(?: (?:you want )?to save to)?\s*:?|board\s*:)\s*/i,
       "",
     )
     .replace(/\s+(?:saved?|saving\.{0,3}|saving…)$/i, "")
@@ -269,10 +280,40 @@ export function extractSavedToastBoardName(text) {
   return cleanBoardName(match[1]);
 }
 
+function isRealBoardRowTestId(testId) {
+  return (
+    typeof testId === "string" &&
+    /^board-row-.+$/i.test(testId) &&
+    !BOARD_ROW_SUBCONTROL.test(testId)
+  );
+}
+
+export function findBoardPickerRow(target) {
+  if (!target || typeof target !== "object") return null;
+
+  // Walk up first looking for a real `data-test-id="board-row-<BoardName>"`
+  // container while skipping inner sub-controls like
+  // `board-row-save-button-container`.
+  for (let node = target; node; node = node.parentElement) {
+    const testId = node.getAttribute?.("data-test-id") || "";
+    if (isRealBoardRowTestId(testId)) {
+      return node;
+    }
+  }
+
+  return typeof target.closest === "function"
+    ? target.closest(BOARD_PICKER_LISTITEM)
+    : null;
+}
+
 function readTextExcludingSaveButtons(node) {
   if (!node) return "";
   if (node.nodeType === 3) return node.nodeValue || "";
   if (node.nodeType !== 1) return "";
+  const testId = node.getAttribute?.("data-test-id") || "";
+  if (BOARD_ROW_SUBCONTROL.test(testId) && /save/i.test(testId)) {
+    return "";
+  }
   const tag = node.tagName?.toUpperCase();
   if (tag === "BUTTON") {
     const label = (node.textContent || "").trim();
@@ -289,7 +330,7 @@ function readTextExcludingSaveButtons(node) {
 export function findBoardNameInScope(scope) {
   if (!scope || typeof scope.querySelectorAll !== "function") return "";
 
-  for (const el of scope.querySelectorAll(BOARD_DROPDOWN_BUTTON)) {
+  for (const el of scope.querySelectorAll(BOARD_NAME_SOURCE)) {
     const fromText = cleanBoardName(el.textContent || "");
     if (fromText) return fromText;
     const fromAria = cleanBoardName(el.getAttribute?.("aria-label") || "");
@@ -304,7 +345,22 @@ export function findBoardNameInScope(scope) {
 export function extractBoardNameFromRow(row) {
   if (!row) return "";
 
+  const testId = row.getAttribute?.("data-test-id") || "";
+  if (isRealBoardRowTestId(testId)) {
+    const fromTestId = cleanBoardName(testId.slice("board-row-".length));
+    if (fromTestId) return fromTestId;
+  }
+
   if (typeof row.querySelector === "function") {
+    const innerBoardRow = row.querySelector?.('[data-test-id^="board-row-"]');
+    const innerTestId = innerBoardRow?.getAttribute?.("data-test-id") || "";
+    if (isRealBoardRowTestId(innerTestId)) {
+      const fromInnerTestId = cleanBoardName(
+        innerTestId.slice("board-row-".length),
+      );
+      if (fromInnerTestId) return fromInnerTestId;
+    }
+
     const titleEl = row.querySelector(
       '[data-test-id="board-row-title"], [data-test-id="board-title"], [title]',
     );
@@ -323,12 +379,6 @@ export function extractBoardNameFromRow(row) {
 
   const fromAria = cleanBoardName(row.getAttribute?.("aria-label") || "");
   if (fromAria) return fromAria;
-
-  const testId = row.getAttribute?.("data-test-id") || "";
-  const testIdMatch = /^board-row-(.+)$/i.exec(testId);
-  if (testIdMatch) {
-    return cleanBoardName(testIdMatch[1]);
-  }
 
   return "";
 }
@@ -565,19 +615,33 @@ export const pinterest = {
         activeObservers.delete(cleanup);
       };
 
+      // Ignore any stale toast still visible from a previous save.
+      const existingToasts = new Set(
+        Array.from(
+          document.querySelectorAll(
+            '[role="alert"], [role="status"], [data-test-id*="toast"]',
+          ),
+        ).map((node) => (node.textContent || "").trim()),
+      );
+
       const checkText = () => {
-        const toastBoard =
-          extractSavedToastBoardName(scope?.textContent || "") ||
-          Array.from(
-            document.querySelectorAll(
-              '[role="alert"], [role="status"], [data-test-id*="toast"]',
-            ),
-          )
-            .map((node) => extractSavedToastBoardName(node.textContent || ""))
-            .find(Boolean);
-        if (toastBoard) {
+        const scopeBoard = extractSavedToastBoardName(scope?.textContent || "");
+        if (scopeBoard) {
           cleanup();
-          emitSave(img, toastBoard);
+          emitSave(img, scopeBoard);
+          return;
+        }
+        for (const node of document.querySelectorAll(
+          '[role="alert"], [role="status"], [data-test-id*="toast"]',
+        )) {
+          const text = (node.textContent || "").trim();
+          if (!text || existingToasts.has(text)) continue;
+          const toastBoard = extractSavedToastBoardName(text);
+          if (toastBoard) {
+            cleanup();
+            emitSave(img, toastBoard);
+            return;
+          }
         }
       };
 
@@ -589,7 +653,6 @@ export const pinterest = {
       });
       const timer = window.setTimeout(cleanup, TOAST_WAIT_MS);
       activeObservers.add(cleanup);
-      checkText();
     };
 
     const onClick = (event) => {
@@ -608,7 +671,7 @@ export const pinterest = {
 
       // 1. Clicking a board dropdown button remembers which pin is open in
       //    Pinterest's portal popover.
-      const dropdownBtn = target.closest?.(BOARD_DROPDOWN_BUTTON);
+      const dropdownBtn = target.closest?.(BOARD_DROPDOWN_TRIGGER);
       if (dropdownBtn) {
         const scope =
           dropdownBtn.closest(PIN_CONTAINER) ||
@@ -621,13 +684,14 @@ export const pinterest = {
         if (!findNativeSaveButton(target)) return;
       }
 
-      // 2. Clicking a board row inside Pinterest's board picker immediately
-      //    saves the pin to that board.
-      const boardRow = target.closest?.(BOARD_PICKER_ROW);
+      // 2. Clicking a board row (or its inner Save button) inside Pinterest's
+      //    board picker immediately saves the pin to that board.
+      const boardRow = findBoardPickerRow(target);
       if (boardRow && !target.closest?.(CREATE_BOARD_TRIGGER)) {
         const boardName = extractBoardNameFromRow(boardRow);
-        const img = resolvePendingImage(boardRow.closest(PIN_CONTAINER));
+        const img = resolvePendingImage(boardRow.closest?.(PIN_CONTAINER));
         if (img && boardName) {
+          pendingPicker = null;
           emitSave(img, boardName);
           return;
         }
@@ -644,6 +708,7 @@ export const pinterest = {
         const boardName = cleanBoardName(input?.value || "");
         const img = resolvePendingImage(null);
         if (img && boardName) {
+          pendingPicker = null;
           emitSave(img, boardName);
           return;
         }

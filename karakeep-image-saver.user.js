@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.8.0
+// @version      0.8.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -121,20 +121,28 @@
     '[data-test-id="PinBetterSaveButton"]',
     '[data-test-id="save-button"]',
     '[data-test-id="pin-save-button"]',
-    '[data-test-id="closeup-save-button"]'
+    '[data-test-id="closeup-save-button"]',
+    '[data-test-id="board-dropdown-save-button"]'
   ].join(", ");
-  var BOARD_DROPDOWN_BUTTON = [
+  var BOARD_DROPDOWN_TRIGGER = [
+    '[data-test-id="PinBetterSaveDropdown"]',
     '[data-test-id="board-dropdown-select-button"]',
-    '[data-test-id="board-dropdown-save-button"]',
     '[data-test-id="best-board-picker-button"]',
     '[data-test-id="board-picker-button"]',
-    '[data-test-id="PinBetterSaveDropdown"]',
-    '[aria-label*="Select a board"]',
+    '[aria-label*="Select a board"]'
+  ].join(", ");
+  var BOARD_NAME_SOURCE = [
+    '[data-test-id="board-selection-item-selected"]',
+    BOARD_DROPDOWN_TRIGGER,
+    '[data-test-id="board-dropdown-save-button"]',
     '[aria-label^="Save to "]'
   ].join(", ");
-  var BOARD_PICKER_ROW = [
-    '[data-test-id^="board-row-"]',
+  var BOARD_ROW_SUBCONTROL = /^board-row-(?:save-button-container|save-button|save|title|subtitle|icon|image|thumbnail|lock|secret)$/i;
+  var BOARD_PICKER_LISTITEM = [
     '[data-test-id="board-picker-row"]',
+    '[data-test-id="boardWithoutSection"]',
+    '[data-test-id="boardWithSection"]',
+    '[data-test-id="board-picker-flyout"] [role="listitem"]',
     '[data-test-id="board-picker"] [role="listitem"]',
     '[data-test-id="board-picker"] [role="option"]',
     '[data-test-id="board-dropdown-popover"] [role="listitem"]',
@@ -148,6 +156,8 @@
     "saving",
     "saving...",
     "saving\u2026",
+    "save-button-container",
+    "save button container",
     "create board",
     "quick save",
     "select a board",
@@ -276,7 +286,7 @@
   function cleanBoardName(raw) {
     if (typeof raw !== "string") return "";
     const cleaned = raw.replace(/\s+/g, " ").trim().replace(
-      /^(?:saved to|save to|select a board(?: you want to save to)?\s*:?|board\s*:)\s*/i,
+      /^(?:saved to|save to|select a board(?: (?:you want )?to save to)?\s*:?|board\s*:)\s*/i,
       ""
     ).replace(/\s+(?:saved?|saving\.{0,3}|saving…)$/i, "").trim();
     if (!cleaned) return "";
@@ -289,10 +299,27 @@
     if (!match) return "";
     return cleanBoardName(match[1]);
   }
+  function isRealBoardRowTestId(testId) {
+    return typeof testId === "string" && /^board-row-.+$/i.test(testId) && !BOARD_ROW_SUBCONTROL.test(testId);
+  }
+  function findBoardPickerRow(target) {
+    if (!target || typeof target !== "object") return null;
+    for (let node = target; node; node = node.parentElement) {
+      const testId = node.getAttribute?.("data-test-id") || "";
+      if (isRealBoardRowTestId(testId)) {
+        return node;
+      }
+    }
+    return typeof target.closest === "function" ? target.closest(BOARD_PICKER_LISTITEM) : null;
+  }
   function readTextExcludingSaveButtons(node) {
     if (!node) return "";
     if (node.nodeType === 3) return node.nodeValue || "";
     if (node.nodeType !== 1) return "";
+    const testId = node.getAttribute?.("data-test-id") || "";
+    if (BOARD_ROW_SUBCONTROL.test(testId) && /save/i.test(testId)) {
+      return "";
+    }
     const tag = node.tagName?.toUpperCase();
     if (tag === "BUTTON") {
       const label = (node.textContent || "").trim();
@@ -307,7 +334,7 @@
   }
   function findBoardNameInScope(scope) {
     if (!scope || typeof scope.querySelectorAll !== "function") return "";
-    for (const el2 of scope.querySelectorAll(BOARD_DROPDOWN_BUTTON)) {
+    for (const el2 of scope.querySelectorAll(BOARD_NAME_SOURCE)) {
       const fromText = cleanBoardName(el2.textContent || "");
       if (fromText) return fromText;
       const fromAria = cleanBoardName(el2.getAttribute?.("aria-label") || "");
@@ -319,7 +346,20 @@
   }
   function extractBoardNameFromRow(row) {
     if (!row) return "";
+    const testId = row.getAttribute?.("data-test-id") || "";
+    if (isRealBoardRowTestId(testId)) {
+      const fromTestId = cleanBoardName(testId.slice("board-row-".length));
+      if (fromTestId) return fromTestId;
+    }
     if (typeof row.querySelector === "function") {
+      const innerBoardRow = row.querySelector?.('[data-test-id^="board-row-"]');
+      const innerTestId = innerBoardRow?.getAttribute?.("data-test-id") || "";
+      if (isRealBoardRowTestId(innerTestId)) {
+        const fromInnerTestId = cleanBoardName(
+          innerTestId.slice("board-row-".length)
+        );
+        if (fromInnerTestId) return fromInnerTestId;
+      }
       const titleEl = row.querySelector(
         '[data-test-id="board-row-title"], [data-test-id="board-title"], [title]'
       );
@@ -336,11 +376,6 @@
     if (fromFilteredText) return fromFilteredText;
     const fromAria = cleanBoardName(row.getAttribute?.("aria-label") || "");
     if (fromAria) return fromAria;
-    const testId = row.getAttribute?.("data-test-id") || "";
-    const testIdMatch = /^board-row-(.+)$/i.exec(testId);
-    if (testIdMatch) {
-      return cleanBoardName(testIdMatch[1]);
-    }
     return "";
   }
   function isAlreadySavedButton(btn) {
@@ -529,15 +564,31 @@
           observer.disconnect();
           activeObservers.delete(cleanup);
         };
-        const checkText = () => {
-          const toastBoard = extractSavedToastBoardName(scope?.textContent || "") || Array.from(
+        const existingToasts = new Set(
+          Array.from(
             document.querySelectorAll(
               '[role="alert"], [role="status"], [data-test-id*="toast"]'
             )
-          ).map((node) => extractSavedToastBoardName(node.textContent || "")).find(Boolean);
-          if (toastBoard) {
+          ).map((node) => (node.textContent || "").trim())
+        );
+        const checkText = () => {
+          const scopeBoard = extractSavedToastBoardName(scope?.textContent || "");
+          if (scopeBoard) {
             cleanup();
-            emitSave(img, toastBoard);
+            emitSave(img, scopeBoard);
+            return;
+          }
+          for (const node of document.querySelectorAll(
+            '[role="alert"], [role="status"], [data-test-id*="toast"]'
+          )) {
+            const text = (node.textContent || "").trim();
+            if (!text || existingToasts.has(text)) continue;
+            const toastBoard = extractSavedToastBoardName(text);
+            if (toastBoard) {
+              cleanup();
+              emitSave(img, toastBoard);
+              return;
+            }
           }
         };
         const observer = new MutationObserver(checkText);
@@ -548,7 +599,6 @@
         });
         const timer = window.setTimeout(cleanup, TOAST_WAIT_MS);
         activeObservers.add(cleanup);
-        checkText();
       };
       const onClick = (event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
@@ -557,7 +607,7 @@
         const target = event.target;
         if (!target || target.nodeType !== 1) return;
         if (target.closest?.("[data-karakeep-inline]")) return;
-        const dropdownBtn = target.closest?.(BOARD_DROPDOWN_BUTTON);
+        const dropdownBtn = target.closest?.(BOARD_DROPDOWN_TRIGGER);
         if (dropdownBtn) {
           const scope2 = dropdownBtn.closest(PIN_CONTAINER) || dropdownBtn.closest(CLOSEUP_CONTAINER) || (location.pathname.startsWith("/pin/") ? document : null);
           const img2 = scope2 ? findPrimaryPinImage(scope2) : null;
@@ -566,11 +616,12 @@
           }
           if (!findNativeSaveButton(target)) return;
         }
-        const boardRow = target.closest?.(BOARD_PICKER_ROW);
+        const boardRow = findBoardPickerRow(target);
         if (boardRow && !target.closest?.(CREATE_BOARD_TRIGGER)) {
           const boardName2 = extractBoardNameFromRow(boardRow);
-          const img2 = resolvePendingImage(boardRow.closest(PIN_CONTAINER));
+          const img2 = resolvePendingImage(boardRow.closest?.(PIN_CONTAINER));
           if (img2 && boardName2) {
+            pendingPicker = null;
             emitSave(img2, boardName2);
             return;
           }
@@ -584,6 +635,7 @@
           const boardName2 = cleanBoardName(input?.value || "");
           const img2 = resolvePendingImage(null);
           if (img2 && boardName2) {
+            pendingPicker = null;
             emitSave(img2, boardName2);
             return;
           }
@@ -3098,7 +3150,7 @@ Content-Type: ${safeType}\r
       this.noticeTimer = window.setTimeout(() => {
         this.noticeTimer = void 0;
         this.notice.classList.remove("visible");
-      }, 2500);
+      }, 3200);
     }
     openSettings(message, modeOverride) {
       if (this.closeTimer !== void 0) {

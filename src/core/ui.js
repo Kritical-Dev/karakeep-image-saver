@@ -978,7 +978,7 @@ export class Overlay {
     this.noticeTimer = window.setTimeout(() => {
       this.noticeTimer = undefined;
       this.notice.classList.remove("visible");
-    }, 2500);
+    }, 3200);
   }
 
   openSettings(message, modeOverride) {

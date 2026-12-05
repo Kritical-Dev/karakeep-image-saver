@@ -2,6 +2,12 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.8.1 — 2026-12-05
+
+### Fixed
+- **Pinterest board picker Save button extraction:** Skip Pinterest's inner `data-test-id="board-row-save-button-container"` wrapper when walking up from a clicked board-picker Save button so the actual parent `board-row-<BoardName>` is matched instead of creating a list named `save-button-container`.
+- **Pinterest dropdown & toast parsing:** Added `board-selection-item-selected` and `board-picker-flyout` support, fixed `"Select a board to save to: ..."` aria-label stripping, prevented stale Pinterest toasts from bleeding into subsequent saves, and separated dropdown triggers from direct Save buttons.
+
 ## 0.8.0 — 2026-12-05
 
 ### Added
