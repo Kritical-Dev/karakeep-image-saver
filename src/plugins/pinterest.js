@@ -79,6 +79,7 @@ const NON_BOARD_LABELS = new Set([
 const PENDING_PICKER_TTL_MS = 120_000;
 const NATIVE_SAVE_DEDUPE_MS = 3_000;
 const TOAST_WAIT_MS = 1_500;
+export const DEFAULT_PINTEREST_LIST_NAME = "Pinterest";
 
 // Matches pinterest.<tld> / <sub.>.pinterest.<tld> without matching spoofed
 // suffixes such as `pinterest.com.evil.com`.
@@ -271,6 +272,19 @@ export function cleanBoardName(raw) {
   if (!cleaned) return "";
   if (NON_BOARD_LABELS.has(cleaned.toLowerCase())) return "";
   return cleaned;
+}
+
+/**
+ * Map a Pinterest board name to its Karakeep list name. Pinterest's generic
+ * default `"Profile"` maps to `"Pinterest"`.
+ */
+export function mapBoardToListName(raw) {
+  const boardName = cleanBoardName(raw);
+  if (!boardName) return "";
+  if (boardName.toLowerCase() === "profile") {
+    return DEFAULT_PINTEREST_LIST_NAME;
+  }
+  return boardName;
 }
 
 export function extractSavedToastBoardName(text) {
@@ -565,12 +579,12 @@ export const pinterest = {
     const activeObservers = new Set();
 
     const emitSave = (img, rawBoardName) => {
-      const boardName = cleanBoardName(rawBoardName);
-      if (!img || !boardName) return;
+      const listName = mapBoardToListName(rawBoardName);
+      if (!img || !listName) return;
       const src = img.currentSrc || img.src || "";
       if (!isPinimgUrl(src)) return;
 
-      const dedupeKey = `${normalizePinimgUrl(src)}\0${boardName.toLowerCase()}`;
+      const dedupeKey = `${normalizePinimgUrl(src)}\0${listName.toLowerCase()}`;
       const now = Date.now();
       const prev = recentSaves.get(dedupeKey);
       if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
@@ -581,7 +595,7 @@ export const pinterest = {
         }
       }
 
-      onNativeSave({ img, listName: boardName });
+      onNativeSave({ img, listName });
     };
 
     const resolvePendingImage = (scope) => {
@@ -651,7 +665,10 @@ export const pinterest = {
         subtree: true,
         characterData: true,
       });
-      const timer = window.setTimeout(cleanup, TOAST_WAIT_MS);
+      const timer = window.setTimeout(() => {
+        cleanup();
+        emitSave(img, DEFAULT_PINTEREST_LIST_NAME);
+      }, TOAST_WAIT_MS);
       activeObservers.add(cleanup);
     };
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.8.1
+// @version      0.8.2
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -169,6 +169,7 @@
   var PENDING_PICKER_TTL_MS = 12e4;
   var NATIVE_SAVE_DEDUPE_MS = 3e3;
   var TOAST_WAIT_MS = 1500;
+  var DEFAULT_PINTEREST_LIST_NAME = "Pinterest";
   var PINTEREST_HOST = /(^|\.)pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i;
   function isPinimgUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
@@ -292,6 +293,14 @@
     if (!cleaned) return "";
     if (NON_BOARD_LABELS.has(cleaned.toLowerCase())) return "";
     return cleaned;
+  }
+  function mapBoardToListName(raw) {
+    const boardName = cleanBoardName(raw);
+    if (!boardName) return "";
+    if (boardName.toLowerCase() === "profile") {
+      return DEFAULT_PINTEREST_LIST_NAME;
+    }
+    return boardName;
   }
   function extractSavedToastBoardName(text) {
     if (typeof text !== "string" || !text) return "";
@@ -525,11 +534,11 @@
       const recentSaves = /* @__PURE__ */ new Map();
       const activeObservers = /* @__PURE__ */ new Set();
       const emitSave = (img, rawBoardName) => {
-        const boardName = cleanBoardName(rawBoardName);
-        if (!img || !boardName) return;
+        const listName = mapBoardToListName(rawBoardName);
+        if (!img || !listName) return;
         const src = img.currentSrc || img.src || "";
         if (!isPinimgUrl(src)) return;
-        const dedupeKey = `${normalizePinimgUrl(src)}\0${boardName.toLowerCase()}`;
+        const dedupeKey = `${normalizePinimgUrl(src)}\0${listName.toLowerCase()}`;
         const now = Date.now();
         const prev = recentSaves.get(dedupeKey);
         if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
@@ -539,7 +548,7 @@
             if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
           }
         }
-        onNativeSave({ img, listName: boardName });
+        onNativeSave({ img, listName });
       };
       const resolvePendingImage = (scope) => {
         if (scope) {
@@ -597,7 +606,10 @@
           subtree: true,
           characterData: true
         });
-        const timer = window.setTimeout(cleanup, TOAST_WAIT_MS);
+        const timer = window.setTimeout(() => {
+          cleanup();
+          emitSave(img, DEFAULT_PINTEREST_LIST_NAME);
+        }, TOAST_WAIT_MS);
         activeObservers.add(cleanup);
       };
       const onClick = (event) => {

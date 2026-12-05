@@ -3,12 +3,14 @@ import { test } from "node:test";
 
 import { cleanTitle, pickTitle } from "../src/core/naming.js";
 import {
+  DEFAULT_PINTEREST_LIST_NAME,
   cleanBoardName,
   cleanPinterestTitle,
   extractBoardNameFromRow,
   extractSavedToastBoardName,
   findBoardNameInScope,
   isPinimgUrl,
+  mapBoardToListName,
   normalizePinimgUrl,
   originalPinimgUrl,
   parseSrcset,
@@ -202,6 +204,9 @@ test("pinterest.findInlineTargets injects beside hover and closeup action button
 test("Pinterest board name helpers clean dropdowns, picker rows, and toasts including Profile", () => {
   assert.equal(cleanBoardName("Architecture"), "Architecture");
   assert.equal(cleanBoardName("Profile"), "Profile");
+  assert.equal(mapBoardToListName("Profile"), DEFAULT_PINTEREST_LIST_NAME);
+  assert.equal(mapBoardToListName("profile"), DEFAULT_PINTEREST_LIST_NAME);
+  assert.equal(mapBoardToListName("Architecture"), "Architecture");
   assert.equal(
     cleanBoardName("Select a board you want to save to: Minimalism"),
     "Minimalism",
@@ -335,11 +340,11 @@ test("pinterest.observeNativeSave detects direct Save clicks and board picker se
     const events = [];
     const stop = pinterest.observeNativeSave((payload) => events.push(payload));
 
-    // Direct Save button syncs to the selected board ("Profile").
+    // Direct Save button on default "Profile" maps to "Pinterest".
     clickHandler({ button: 0, target: saveButton });
     assert.equal(events.length, 1);
     assert.equal(events[0].img, pinImg);
-    assert.equal(events[0].listName, "Profile");
+    assert.equal(events[0].listName, DEFAULT_PINTEREST_LIST_NAME);
 
     // Duplicate click within dedupe window is ignored.
     clickHandler({ button: 0, target: saveButton });

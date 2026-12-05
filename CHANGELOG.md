@@ -2,6 +2,11 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.8.2 — 2026-12-05
+
+### Changed
+- **Pinterest default list name:** Map Pinterest's default `Profile` saves (and boardless quick-saves) to a Karakeep list named **`Pinterest`** instead of `Profile`.
+
 ## 0.8.1 — 2026-12-05
 
 ### Fixed

@@ -90,8 +90,8 @@ CDNs.
 - **Pinterest native Save sync:** When Pinterest's destination is set to
   Karakeep, clicking Pinterest's own **Save** button (or picking/creating a
   board in Pinterest's board dropdown) also saves the pin to a Karakeep list
-  with the same name (auto-creating it if needed, including `Profile`). Toggle
-  this anytime in **Karakeep: settings**.
+  with the same name (auto-creating it if needed; Pinterest's default `Profile`
+  maps to **`Pinterest`**). Toggle this anytime in **Karakeep: settings**.
 - **Right click** the button: pick a list for **this site**. Each site keeps its
   own default (Pinterest → “Inspiration”, X → “Later”), and the choice is
   applied to the image under the button right away — saved now, attached after
