@@ -2,6 +2,11 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.8.0 — 2026-12-05
+
+### Added
+- **Pinterest Save-to-matching-Karakeep-list sync:** Clicking Pinterest's native **Save** button (or picking/creating a board in Pinterest's board picker) automatically saves the pin to a Karakeep list with the same name — including `Profile` — and auto-creates the Karakeep list (`📌`) if it doesn't exist yet. Only runs when Pinterest's destination is set to Karakeep (toggleable in **Karakeep: settings**).
+
 ## 0.7.1 — 2026-12-05
 
 ### Fixed

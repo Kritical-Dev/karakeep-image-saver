@@ -10,7 +10,11 @@ import { getDestination } from "./destination.js";
 import { hasGmDownload, performLocalSave } from "./download.js";
 import { SaveError, apiJson, hasGmRequest } from "./http.js";
 import { InlineManager } from "./inline.js";
-import { addBookmarkToList } from "./karakeep.js";
+import {
+  addBookmarkToList,
+  clearListsCache,
+  findOrCreateListByName,
+} from "./karakeep.js";
 import { disambiguateTitles, pickTitle } from "./naming.js";
 import { ERROR_MESSAGES, describeListError, performSave } from "./save.js";
 import { getKarakeepBookmarkId, isSavedForMode, resetSaved } from "./saved.js";
@@ -86,6 +90,7 @@ function start() {
   const overlay = new Overlay({
     pluginId: plugin.id,
     pluginLabel: plugin.label,
+    nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
     onActivate: () => void activate(),
     onHoverStart: () => {
       buttonHovered = true;
@@ -103,6 +108,7 @@ function start() {
     },
     onSettingsChanged: () => {
       needsAuth = false;
+      clearListsCache();
       if (isInlineMode) {
         inlineManager?.scan();
         inlineManager?.syncAll({ resetErrors: true });
@@ -463,6 +469,128 @@ function start() {
     if (hasUnsaved) {
       await activateInline(entry);
     }
+  }
+
+  async function handleNativeSave(img, listName) {
+    const dest = getDestination(plugin.id);
+    if (dest.mode !== "karakeep" || !dest.syncNativeSave) return;
+    if (!getConfig() || !hasGmStorage() || !hasGmRequest() || needsAuth) return;
+
+    const url = img?.currentSrc || img?.src || "";
+    if (!url || !plugin.isEligibleImage(img)) return;
+    const candidates = buildImageCandidates(img, plugin);
+    if (candidates.length === 0) return;
+
+    // Capture card metadata synchronously before Pinterest updates or unmounts
+    // the card after its own Save click completes.
+    const imageKey = plugin.getImageKey(url);
+    const title = pickTitle(
+      plugin.getTitleCandidates(img),
+      plugin.label,
+      plugin,
+    );
+    const sourceUrl = plugin.getSourcePageUrl(img);
+
+    await enqueue(async () => {
+      let resolved;
+      try {
+        resolved = await findOrCreateListByName(listName);
+      } catch (error) {
+        console.warn("[karakeep] couldn't resolve matching list", error);
+        if (error instanceof SaveError && error.code === "auth") {
+          needsAuth = error.status === 401;
+          overlay.showNotice(
+            error.status === 403
+              ? "Karakeep sync needs lists:read and lists:readwrite API scopes."
+              : "Karakeep rejected the API key. Check settings.",
+          );
+        } else {
+          overlay.showNotice(`Karakeep list "${listName}" couldn't be synced.`);
+        }
+        return;
+      }
+
+      const existingBookmarkId = getKarakeepBookmarkId(imageKey);
+      if (existingBookmarkId) {
+        try {
+          await addBookmarkToList(resolved.list.id, existingBookmarkId);
+        } catch (error) {
+          if (error instanceof SaveError && error.status === 404) {
+            clearListsCache();
+            try {
+              resolved = await findOrCreateListByName(listName, {
+                forceRefresh: true,
+              });
+              await addBookmarkToList(resolved.list.id, existingBookmarkId);
+            } catch (retryError) {
+              console.warn(
+                "[karakeep] couldn't attach saved pin to list",
+                retryError,
+              );
+              overlay.showNotice(describeListError(retryError));
+              return;
+            }
+          } else {
+            console.warn("[karakeep] couldn't attach saved pin to list", error);
+            overlay.showNotice(describeListError(error));
+            return;
+          }
+        }
+        overlay.showNotice(
+          resolved.created
+            ? `Created Karakeep list "${resolved.list.name}" & added pin`
+            : `Added to Karakeep list "${resolved.list.name}"`,
+        );
+        inlineManager?.syncAll();
+        return;
+      }
+
+      const result = await performSave({
+        candidates,
+        imageKey,
+        title,
+        sourceUrl,
+        listId: resolved.list.id,
+      });
+
+      if (result.ok) {
+        needsAuth = false;
+        let warning = result.warning;
+        if (result.listNotFound && result.bookmarkId) {
+          clearListsCache();
+          try {
+            resolved = await findOrCreateListByName(listName, {
+              forceRefresh: true,
+            });
+            await addBookmarkToList(resolved.list.id, result.bookmarkId);
+            warning = undefined;
+          } catch (retryError) {
+            warning = describeListError(retryError);
+          }
+        }
+        overlay.showNotice(
+          warning ||
+            (resolved.created
+              ? `Created Karakeep list "${resolved.list.name}" & saved pin`
+              : `Saved to Karakeep list "${resolved.list.name}"`),
+        );
+        inlineManager?.syncAll();
+        return;
+      }
+
+      if (result.code === "auth") {
+        needsAuth = true;
+      }
+      overlay.showNotice(
+        `Karakeep sync failed: ${result.message || ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other}`,
+      );
+    });
+  }
+
+  if (typeof plugin.observeNativeSave === "function") {
+    plugin.observeNativeSave(({ img, listName }) => {
+      void handleNativeSave(img, listName);
+    });
   }
 
   if (isInlineMode) {

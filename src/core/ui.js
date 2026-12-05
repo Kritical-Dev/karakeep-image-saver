@@ -266,6 +266,23 @@ const STYLES = `
     outline: none;
   }
   .ks-textarea:focus { border-color: #6b6b75; }
+  .ks-checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 10px 0 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #d8d8de;
+    cursor: pointer;
+    user-select: none;
+  }
+  .ks-checkbox.hidden { display: none; }
+  .ks-checkbox input {
+    margin: 2px 0 0;
+    accent-color: #f2f2f3;
+    cursor: pointer;
+  }
   .ks-hint { margin: 10px 0 0; font-size: 11px; color: #7a7a82; }
   .ks-notice {
     position: fixed;
@@ -757,6 +774,20 @@ export class Overlay {
         "JSON object sent only to your Karakeep server, never to image sites.",
       ),
     );
+    const syncNativeCheckbox = el("input", {
+      type: "checkbox",
+      className: "ks-sync-native",
+    });
+    const syncNativeLabel = el(
+      "label",
+      {
+        className: this.handlers.nativeSaveSyncLabel
+          ? "ks-checkbox"
+          : "ks-checkbox hidden",
+      },
+      syncNativeCheckbox,
+      el("span", null, this.handlers.nativeSaveSyncLabel || ""),
+    );
     const karakeepSection = el(
       "div",
       { className: "ks-section ks-karakeep-section" },
@@ -774,6 +805,7 @@ export class Overlay {
         el("span", null, "API key"),
         keyInput,
       ),
+      syncNativeLabel,
       advanced,
       el(
         "p",
@@ -878,6 +910,7 @@ export class Overlay {
       httpWarn,
       keysLink,
       keyInput,
+      syncNativeCheckbox,
       advanced,
       headersInput,
       status,
@@ -965,6 +998,7 @@ export class Overlay {
       folderInput,
       serverInput,
       keyInput,
+      syncNativeCheckbox,
       advanced,
       headersInput,
       status,
@@ -976,6 +1010,7 @@ export class Overlay {
     const activeMode = modeOverride || dest.mode;
     modeSelect.value = activeMode;
     folderInput.value = dest.folder;
+    syncNativeCheckbox.checked = dest.syncNativeSave !== false;
     syncModeView();
 
     let grantProblem;
@@ -1049,6 +1084,7 @@ export class Overlay {
       folderInput,
       serverInput,
       keyInput,
+      syncNativeCheckbox,
       headersInput,
       submit,
     } = this.panel;
@@ -1130,7 +1166,10 @@ export class Overlay {
         this.setStatus("Couldn't save settings to manager storage.", "error");
         return;
       }
-      setDestination(this.handlers.pluginId, { mode: "karakeep" });
+      setDestination(this.handlers.pluginId, {
+        mode: "karakeep",
+        syncNativeSave: syncNativeCheckbox.checked,
+      });
       this.setStatus(`Connected as ${who}`, "ok");
       this.handlers.onSettingsChanged();
       this.scheduleCloseSettings(900);

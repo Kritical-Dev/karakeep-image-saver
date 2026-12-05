@@ -6,6 +6,7 @@
  *   GET  {server}/api/v1/users/me                         connection test
  *   GET  {server}/api/v1/bookmarks?limit=1                connection fallback
  *   GET  {server}/api/v1/lists                            list menu
+ *   POST {server}/api/v1/lists                            create list
  *   PUT  {server}/api/v1/lists/{id}/bookmarks/{bookmark}  add to list
  */
 
@@ -302,6 +303,92 @@ export async function fetchLists(candidate) {
       return role === "owner" || role === "editor";
     })
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+const LISTS_CACHE_TTL_MS = 60_000;
+const MAX_LIST_NAME_LENGTH = 100;
+let listsCache = null;
+
+export function clearListsCache() {
+  listsCache = null;
+}
+
+export function normalizeListName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/\s+/g, " ").trim().slice(0, MAX_LIST_NAME_LENGTH).trim();
+}
+
+export async function createList(options, candidate) {
+  const config = requireConfig(candidate);
+  const name = normalizeListName(options?.name);
+  if (!name) {
+    throw new SaveError("unsupported", "List name cannot be empty");
+  }
+  const icon =
+    typeof options?.icon === "string" && options.icon.trim()
+      ? options.icon.trim()
+      : "📌";
+
+  const body = await apiJson({
+    method: "POST",
+    url: `${config.server}/api/v1/lists`,
+    headers: apiHeaders(config, { "Content-Type": "application/json" }),
+    data: JSON.stringify({
+      name,
+      icon,
+      type: "manual",
+    }),
+  });
+
+  if (!body?.id) {
+    throw new SaveError("other", "List was created without an id");
+  }
+  return body;
+}
+
+/**
+ * Find an editable manual Karakeep list matching `rawName` (case-insensitive),
+ * or create one with that name if it does not exist yet.
+ */
+export async function findOrCreateListByName(
+  rawName,
+  { icon = "📌", forceRefresh = false } = {},
+  candidate,
+) {
+  const config = requireConfig(candidate);
+  const name = normalizeListName(rawName);
+  if (!name) {
+    throw new SaveError("unsupported", "List name cannot be empty");
+  }
+
+  const cacheKey = `${config.server}\0${config.apiKey}`;
+  const now = Date.now();
+  let lists;
+  if (
+    !forceRefresh &&
+    listsCache &&
+    listsCache.key === cacheKey &&
+    now - listsCache.fetchedAt < LISTS_CACHE_TTL_MS
+  ) {
+    lists = listsCache.lists;
+  } else {
+    lists = await fetchLists(config);
+    listsCache = { key: cacheKey, fetchedAt: now, lists: [...lists] };
+  }
+
+  const targetLower = name.toLowerCase();
+  const match = lists.find(
+    (list) => normalizeListName(list?.name).toLowerCase() === targetLower,
+  );
+  if (match) {
+    return { list: match, created: false };
+  }
+
+  const created = await createList({ name, icon }, config);
+  if (listsCache && listsCache.key === cacheKey) {
+    listsCache.lists.push(created);
+  }
+  return { list: created, created: true };
 }
 
 export async function addBookmarkToList(listId, bookmarkId, candidate) {

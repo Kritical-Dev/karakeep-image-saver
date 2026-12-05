@@ -4,10 +4,13 @@ import { test } from "node:test";
 import { SaveError } from "../src/core/http.js";
 import {
   buildMultipartBody,
+  clearListsCache,
   createBookmark,
+  createList,
   describeTestError,
   downloadImage,
   fetchLists,
+  findOrCreateListByName,
   testConnection,
   uploadAsset,
 } from "../src/core/karakeep.js";
@@ -188,5 +191,100 @@ test("describeTestError preserves 403 scope details and handles 401", () => {
   assert.equal(
     describeTestError(new SaveError("auth", "Sign in", "", false, 401)),
     "That API key was rejected.",
+  );
+});
+
+test("createList posts a manual list with an icon and rejects blank names", async () => {
+  await assert.rejects(
+    () => createList({ name: "   " }, config),
+    (err) => err instanceof SaveError && err.code === "unsupported",
+  );
+
+  await withGmRequest(
+    (req) => {
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "https://karakeep.example.com/api/v1/lists");
+      assert.deepEqual(JSON.parse(req.data), {
+        name: "UI Inspiration",
+        icon: "📌",
+        type: "manual",
+      });
+      return {
+        status: 201,
+        responseText: JSON.stringify({
+          id: "list_new",
+          name: "UI Inspiration",
+          icon: "📌",
+          type: "manual",
+        }),
+      };
+    },
+    async () => {
+      const created = await createList({ name: "  UI   Inspiration " }, config);
+      assert.equal(created.id, "list_new");
+      assert.equal(created.name, "UI Inspiration");
+    },
+  );
+});
+
+test("findOrCreateListByName matches case-insensitively, caches lookups, and creates missing lists", async () => {
+  clearListsCache();
+  let getCount = 0;
+  let postCount = 0;
+
+  await withGmRequest(
+    (req) => {
+      if (req.method === "GET" && req.url.endsWith("/api/v1/lists")) {
+        getCount += 1;
+        return {
+          status: 200,
+          responseText: JSON.stringify({
+            lists: [
+              {
+                id: "list_arch",
+                name: "Architecture",
+                type: "manual",
+                userRole: "owner",
+              },
+            ],
+          }),
+        };
+      }
+      if (req.method === "POST" && req.url.endsWith("/api/v1/lists")) {
+        postCount += 1;
+        const payload = JSON.parse(req.data);
+        return {
+          status: 201,
+          responseText: JSON.stringify({
+            id: `list_${postCount}`,
+            name: payload.name,
+            icon: payload.icon,
+            type: "manual",
+          }),
+        };
+      }
+      return { status: 500, responseText: "" };
+    },
+    async () => {
+      const first = await findOrCreateListByName("architecture", {}, config);
+      assert.equal(first.created, false);
+      assert.equal(first.list.id, "list_arch");
+      assert.equal(getCount, 1);
+
+      // Second lookup uses the cache and creates a missing list (including Profile).
+      const second = await findOrCreateListByName("Profile", {}, config);
+      assert.equal(second.created, true);
+      assert.equal(second.list.name, "Profile");
+      assert.equal(getCount, 1);
+      assert.equal(postCount, 1);
+
+      // Subsequent lookup finds the newly created list in the cache.
+      const third = await findOrCreateListByName("profile", {}, config);
+      assert.equal(third.created, false);
+      assert.equal(third.list.id, second.list.id);
+      assert.equal(postCount, 1);
+
+      clearListsCache();
+    },
   );
 });

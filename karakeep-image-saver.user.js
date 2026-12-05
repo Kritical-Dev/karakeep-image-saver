@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.7.1
+// @version      0.8.0
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -117,6 +117,48 @@
   ].join(", ");
   var CLOSEUP_CONTAINER = '[data-test-id="closeup-body"], [data-test-id="closeup-brick-grid"], [data-test-id="pin-closeup-card"]';
   var CLOSEUP_ACTION_BAR = '[data-test-id="closeup-action-bar"]';
+  var NATIVE_SAVE_BUTTON = [
+    '[data-test-id="PinBetterSaveButton"]',
+    '[data-test-id="save-button"]',
+    '[data-test-id="pin-save-button"]',
+    '[data-test-id="closeup-save-button"]'
+  ].join(", ");
+  var BOARD_DROPDOWN_BUTTON = [
+    '[data-test-id="board-dropdown-select-button"]',
+    '[data-test-id="board-dropdown-save-button"]',
+    '[data-test-id="best-board-picker-button"]',
+    '[data-test-id="board-picker-button"]',
+    '[data-test-id="PinBetterSaveDropdown"]',
+    '[aria-label*="Select a board"]',
+    '[aria-label^="Save to "]'
+  ].join(", ");
+  var BOARD_PICKER_ROW = [
+    '[data-test-id^="board-row-"]',
+    '[data-test-id="board-picker-row"]',
+    '[data-test-id="board-picker"] [role="listitem"]',
+    '[data-test-id="board-picker"] [role="option"]',
+    '[data-test-id="board-dropdown-popover"] [role="listitem"]',
+    '[data-test-id="board-dropdown-popover"] [role="option"]'
+  ].join(", ");
+  var CREATE_BOARD_TRIGGER = '[data-test-id="create-board"], [data-test-id="create-board-button"]';
+  var CREATE_BOARD_SUBMIT = '[data-test-id="create-board-submit-button"], [data-test-id="board-form-submit-button"]';
+  var NON_BOARD_LABELS = /* @__PURE__ */ new Set([
+    "save",
+    "saved",
+    "saving",
+    "saving...",
+    "saving\u2026",
+    "create board",
+    "quick save",
+    "select a board",
+    "choose a board",
+    "search",
+    "more options",
+    "share"
+  ]);
+  var PENDING_PICKER_TTL_MS = 12e4;
+  var NATIVE_SAVE_DEDUPE_MS = 3e3;
+  var TOAST_WAIT_MS = 1500;
   var PINTEREST_HOST = /(^|\.)pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i;
   function isPinimgUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
@@ -231,6 +273,95 @@
     }
     return parent || null;
   }
+  function cleanBoardName(raw) {
+    if (typeof raw !== "string") return "";
+    const cleaned = raw.replace(/\s+/g, " ").trim().replace(
+      /^(?:saved to|save to|select a board(?: you want to save to)?\s*:?|board\s*:)\s*/i,
+      ""
+    ).replace(/\s+(?:saved?|saving\.{0,3}|saving…)$/i, "").trim();
+    if (!cleaned) return "";
+    if (NON_BOARD_LABELS.has(cleaned.toLowerCase())) return "";
+    return cleaned;
+  }
+  function extractSavedToastBoardName(text) {
+    if (typeof text !== "string" || !text) return "";
+    const match = /\bsaved to\s+([^\n·•|]+)/i.exec(text);
+    if (!match) return "";
+    return cleanBoardName(match[1]);
+  }
+  function readTextExcludingSaveButtons(node) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1) return "";
+    const tag = node.tagName?.toUpperCase();
+    if (tag === "BUTTON") {
+      const label = (node.textContent || "").trim();
+      if (/^(?:saved?|saving\.{0,3}|saving…)$/i.test(label)) return "";
+    }
+    const parts = [];
+    for (const child of node.childNodes || []) {
+      const piece = readTextExcludingSaveButtons(child).trim();
+      if (piece) parts.push(piece);
+    }
+    return parts.join(" ");
+  }
+  function findBoardNameInScope(scope) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return "";
+    for (const el2 of scope.querySelectorAll(BOARD_DROPDOWN_BUTTON)) {
+      const fromText = cleanBoardName(el2.textContent || "");
+      if (fromText) return fromText;
+      const fromAria = cleanBoardName(el2.getAttribute?.("aria-label") || "");
+      if (fromAria) return fromAria;
+      const fromTitle = cleanBoardName(el2.getAttribute?.("title") || "");
+      if (fromTitle) return fromTitle;
+    }
+    return "";
+  }
+  function extractBoardNameFromRow(row) {
+    if (!row) return "";
+    if (typeof row.querySelector === "function") {
+      const titleEl = row.querySelector(
+        '[data-test-id="board-row-title"], [data-test-id="board-title"], [title]'
+      );
+      if (titleEl) {
+        const fromTitleAttr = cleanBoardName(
+          titleEl.getAttribute?.("title") || ""
+        );
+        if (fromTitleAttr) return fromTitleAttr;
+        const fromTitleText = cleanBoardName(titleEl.textContent || "");
+        if (fromTitleText) return fromTitleText;
+      }
+    }
+    const fromFilteredText = cleanBoardName(readTextExcludingSaveButtons(row));
+    if (fromFilteredText) return fromFilteredText;
+    const fromAria = cleanBoardName(row.getAttribute?.("aria-label") || "");
+    if (fromAria) return fromAria;
+    const testId = row.getAttribute?.("data-test-id") || "";
+    const testIdMatch = /^board-row-(.+)$/i.exec(testId);
+    if (testIdMatch) {
+      return cleanBoardName(testIdMatch[1]);
+    }
+    return "";
+  }
+  function isAlreadySavedButton(btn) {
+    const text = (btn.textContent || "").trim();
+    if (/^saved\b/i.test(text)) return true;
+    const aria = (btn.getAttribute?.("aria-label") || "").trim();
+    if (/^saved\b/i.test(aria)) return true;
+    return false;
+  }
+  function findNativeSaveButton(target) {
+    if (!target || typeof target.closest !== "function") return null;
+    const direct = target.closest(NATIVE_SAVE_BUTTON);
+    if (direct) return direct;
+    const button = target.closest("button");
+    if (!button) return null;
+    if (!button.closest(`${PIN_CONTAINER}, ${CLOSEUP_CONTAINER}`)) return null;
+    const text = (button.textContent || "").trim();
+    const aria = (button.getAttribute?.("aria-label") || "").trim();
+    if (/^save$/i.test(text) || /^save$/i.test(aria)) return button;
+    return null;
+  }
   function findPrimaryPinImage(scope) {
     let best = null;
     let bestArea = -1;
@@ -251,6 +382,7 @@
     id: "pinterest",
     label: "Pinterest",
     description: "Inject a save button beside Pinterest's pin action buttons on hover and closeup views.",
+    nativeSaveSyncLabel: "Also save to a matching Karakeep list when clicking Pinterest's Save button",
     pageMatches: [
       "https://*.pinterest.com/*",
       "https://*.pinterest.co.uk/*",
@@ -352,6 +484,128 @@
     noiseTitles: ["pin", "pinterest"],
     cleanTitle(raw) {
       return cleanPinterestTitle(raw);
+    },
+    observeNativeSave(onNativeSave) {
+      let pendingPicker = null;
+      const recentSaves = /* @__PURE__ */ new Map();
+      const activeObservers = /* @__PURE__ */ new Set();
+      const emitSave = (img, rawBoardName) => {
+        const boardName = cleanBoardName(rawBoardName);
+        if (!img || !boardName) return;
+        const src = img.currentSrc || img.src || "";
+        if (!isPinimgUrl(src)) return;
+        const dedupeKey = `${normalizePinimgUrl(src)}\0${boardName.toLowerCase()}`;
+        const now = Date.now();
+        const prev = recentSaves.get(dedupeKey);
+        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
+        recentSaves.set(dedupeKey, now);
+        if (recentSaves.size > 40) {
+          for (const [key, ts] of recentSaves) {
+            if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
+          }
+        }
+        onNativeSave({ img, listName: boardName });
+      };
+      const resolvePendingImage = (scope) => {
+        if (scope) {
+          const direct = findPrimaryPinImage(scope);
+          if (direct) return direct;
+        }
+        if (pendingPicker && Date.now() - pendingPicker.at < PENDING_PICKER_TTL_MS && isPinimgUrl(
+          pendingPicker.img?.currentSrc || pendingPicker.img?.src || ""
+        )) {
+          return pendingPicker.img;
+        }
+        const closeup = document.querySelector(CLOSEUP_CONTAINER) || (location.pathname.startsWith("/pin/") ? document : null);
+        return closeup ? findPrimaryPinImage(closeup) : null;
+      };
+      const watchForSavedToast = (img, scope) => {
+        if (typeof MutationObserver !== "function" || !document.body) return;
+        let done = false;
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          observer.disconnect();
+          activeObservers.delete(cleanup);
+        };
+        const checkText = () => {
+          const toastBoard = extractSavedToastBoardName(scope?.textContent || "") || Array.from(
+            document.querySelectorAll(
+              '[role="alert"], [role="status"], [data-test-id*="toast"]'
+            )
+          ).map((node) => extractSavedToastBoardName(node.textContent || "")).find(Boolean);
+          if (toastBoard) {
+            cleanup();
+            emitSave(img, toastBoard);
+          }
+        };
+        const observer = new MutationObserver(checkText);
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true
+        });
+        const timer = window.setTimeout(cleanup, TOAST_WAIT_MS);
+        activeObservers.add(cleanup);
+        checkText();
+      };
+      const onClick = (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        const target = event.target;
+        if (!target || target.nodeType !== 1) return;
+        if (target.closest?.("[data-karakeep-inline]")) return;
+        const dropdownBtn = target.closest?.(BOARD_DROPDOWN_BUTTON);
+        if (dropdownBtn) {
+          const scope2 = dropdownBtn.closest(PIN_CONTAINER) || dropdownBtn.closest(CLOSEUP_CONTAINER) || (location.pathname.startsWith("/pin/") ? document : null);
+          const img2 = scope2 ? findPrimaryPinImage(scope2) : null;
+          if (img2) {
+            pendingPicker = { img: img2, at: Date.now() };
+          }
+          if (!findNativeSaveButton(target)) return;
+        }
+        const boardRow = target.closest?.(BOARD_PICKER_ROW);
+        if (boardRow && !target.closest?.(CREATE_BOARD_TRIGGER)) {
+          const boardName2 = extractBoardNameFromRow(boardRow);
+          const img2 = resolvePendingImage(boardRow.closest(PIN_CONTAINER));
+          if (img2 && boardName2) {
+            emitSave(img2, boardName2);
+            return;
+          }
+        }
+        const createSubmit = target.closest?.(CREATE_BOARD_SUBMIT);
+        if (createSubmit) {
+          const dialog = createSubmit.closest('[role="dialog"], form');
+          const input = dialog?.querySelector(
+            'input[name="boardName"], input#boardEditName, input[type="text"], input:not([type])'
+          );
+          const boardName2 = cleanBoardName(input?.value || "");
+          const img2 = resolvePendingImage(null);
+          if (img2 && boardName2) {
+            emitSave(img2, boardName2);
+            return;
+          }
+        }
+        const saveBtn = findNativeSaveButton(target);
+        if (!saveBtn || isAlreadySavedButton(saveBtn)) return;
+        const scope = saveBtn.closest(PIN_CONTAINER) || saveBtn.closest(CLOSEUP_CONTAINER) || (location.pathname.startsWith("/pin/") ? document : null);
+        const img = scope ? findPrimaryPinImage(scope) : null;
+        if (!img) return;
+        const boardName = findBoardNameInScope(scope) || (scope !== document && location.pathname.startsWith("/pin/") ? findBoardNameInScope(document) : "");
+        if (boardName) {
+          emitSave(img, boardName);
+        } else {
+          watchForSavedToast(img, scope);
+        }
+      };
+      document.addEventListener("click", onClick, true);
+      return () => {
+        document.removeEventListener("click", onClick, true);
+        for (const cleanup of activeObservers) cleanup();
+        activeObservers.clear();
+      };
     }
   };
 
@@ -1367,18 +1621,19 @@
   function normalizeDestination(raw, pluginId) {
     const defaultFolder = sanitizeFolderPath(pluginId || "");
     if (!raw || typeof raw !== "object") {
-      return { mode: "karakeep", folder: defaultFolder };
+      return { mode: "karakeep", folder: defaultFolder, syncNativeSave: true };
     }
     const mode = raw.mode === "local" ? "local" : "karakeep";
     const folder = typeof raw.folder === "string" ? sanitizeFolderPath(raw.folder) : defaultFolder;
-    return { mode, folder };
+    const syncNativeSave = raw.syncNativeSave !== false;
+    return { mode, folder, syncNativeSave };
   }
   function loadAll() {
     const raw = readStorage(DESTINATIONS_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
   }
   function getDestination(pluginId) {
-    if (!pluginId) return { mode: "karakeep", folder: "" };
+    if (!pluginId) return { mode: "karakeep", folder: "", syncNativeSave: true };
     return normalizeDestination(loadAll()[pluginId], pluginId);
   }
   function setDestination(pluginId, update) {
@@ -1898,6 +2153,66 @@ Content-Type: ${safeType}\r
       return role === "owner" || role === "editor";
     }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
+  var LISTS_CACHE_TTL_MS = 6e4;
+  var MAX_LIST_NAME_LENGTH = 100;
+  var listsCache = null;
+  function clearListsCache() {
+    listsCache = null;
+  }
+  function normalizeListName(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/\s+/g, " ").trim().slice(0, MAX_LIST_NAME_LENGTH).trim();
+  }
+  async function createList(options, candidate) {
+    const config2 = requireConfig(candidate);
+    const name = normalizeListName(options?.name);
+    if (!name) {
+      throw new SaveError("unsupported", "List name cannot be empty");
+    }
+    const icon = typeof options?.icon === "string" && options.icon.trim() ? options.icon.trim() : "\u{1F4CC}";
+    const body = await apiJson({
+      method: "POST",
+      url: `${config2.server}/api/v1/lists`,
+      headers: apiHeaders(config2, { "Content-Type": "application/json" }),
+      data: JSON.stringify({
+        name,
+        icon,
+        type: "manual"
+      })
+    });
+    if (!body?.id) {
+      throw new SaveError("other", "List was created without an id");
+    }
+    return body;
+  }
+  async function findOrCreateListByName(rawName, { icon = "\u{1F4CC}", forceRefresh = false } = {}, candidate) {
+    const config2 = requireConfig(candidate);
+    const name = normalizeListName(rawName);
+    if (!name) {
+      throw new SaveError("unsupported", "List name cannot be empty");
+    }
+    const cacheKey = `${config2.server}\0${config2.apiKey}`;
+    const now = Date.now();
+    let lists;
+    if (!forceRefresh && listsCache && listsCache.key === cacheKey && now - listsCache.fetchedAt < LISTS_CACHE_TTL_MS) {
+      lists = listsCache.lists;
+    } else {
+      lists = await fetchLists(config2);
+      listsCache = { key: cacheKey, fetchedAt: now, lists: [...lists] };
+    }
+    const targetLower = name.toLowerCase();
+    const match = lists.find(
+      (list) => normalizeListName(list?.name).toLowerCase() === targetLower
+    );
+    if (match) {
+      return { list: match, created: false };
+    }
+    const created = await createList({ name, icon }, config2);
+    if (listsCache && listsCache.key === cacheKey) {
+      listsCache.lists.push(created);
+    }
+    return { list: created, created: true };
+  }
   async function addBookmarkToList(listId, bookmarkId, candidate) {
     const config2 = requireConfig(candidate);
     const { status, text } = await apiRequest({
@@ -2143,6 +2458,23 @@ Content-Type: ${safeType}\r
     outline: none;
   }
   .ks-textarea:focus { border-color: #6b6b75; }
+  .ks-checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 10px 0 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #d8d8de;
+    cursor: pointer;
+    user-select: none;
+  }
+  .ks-checkbox.hidden { display: none; }
+  .ks-checkbox input {
+    margin: 2px 0 0;
+    accent-color: #f2f2f3;
+    cursor: pointer;
+  }
   .ks-hint { margin: 10px 0 0; font-size: 11px; color: #7a7a82; }
   .ks-notice {
     position: fixed;
@@ -2580,6 +2912,18 @@ Content-Type: ${safeType}\r
           "JSON object sent only to your Karakeep server, never to image sites."
         )
       );
+      const syncNativeCheckbox = el("input", {
+        type: "checkbox",
+        className: "ks-sync-native"
+      });
+      const syncNativeLabel = el(
+        "label",
+        {
+          className: this.handlers.nativeSaveSyncLabel ? "ks-checkbox" : "ks-checkbox hidden"
+        },
+        syncNativeCheckbox,
+        el("span", null, this.handlers.nativeSaveSyncLabel || "")
+      );
       const karakeepSection = el(
         "div",
         { className: "ks-section ks-karakeep-section" },
@@ -2597,6 +2941,7 @@ Content-Type: ${safeType}\r
           el("span", null, "API key"),
           keyInput
         ),
+        syncNativeLabel,
         advanced,
         el(
           "p",
@@ -2692,6 +3037,7 @@ Content-Type: ${safeType}\r
         httpWarn,
         keysLink,
         keyInput,
+        syncNativeCheckbox,
         advanced,
         headersInput,
         status,
@@ -2770,6 +3116,7 @@ Content-Type: ${safeType}\r
         folderInput,
         serverInput,
         keyInput,
+        syncNativeCheckbox,
         advanced,
         headersInput,
         status,
@@ -2780,6 +3127,7 @@ Content-Type: ${safeType}\r
       const activeMode = modeOverride || dest.mode;
       modeSelect.value = activeMode;
       folderInput.value = dest.folder;
+      syncNativeCheckbox.checked = dest.syncNativeSave !== false;
       syncModeView();
       let grantProblem;
       if (activeMode === "local") {
@@ -2836,6 +3184,7 @@ Content-Type: ${safeType}\r
         folderInput,
         serverInput,
         keyInput,
+        syncNativeCheckbox,
         headersInput,
         submit
       } = this.panel;
@@ -2906,7 +3255,10 @@ Content-Type: ${safeType}\r
           this.setStatus("Couldn't save settings to manager storage.", "error");
           return;
         }
-        setDestination(this.handlers.pluginId, { mode: "karakeep" });
+        setDestination(this.handlers.pluginId, {
+          mode: "karakeep",
+          syncNativeSave: syncNativeCheckbox.checked
+        });
         this.setStatus(`Connected as ${who}`, "ok");
         this.handlers.onSettingsChanged();
         this.scheduleCloseSettings(900);
@@ -3445,6 +3797,7 @@ Content-Type: ${safeType}\r
     const overlay = new Overlay({
       pluginId: plugin.id,
       pluginLabel: plugin.label,
+      nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
       onActivate: () => void activate(),
       onHoverStart: () => {
         buttonHovered = true;
@@ -3462,6 +3815,7 @@ Content-Type: ${safeType}\r
       },
       onSettingsChanged: () => {
         needsAuth = false;
+        clearListsCache();
         if (isInlineMode) {
           inlineManager?.scan();
           inlineManager?.syncAll({ resetErrors: true });
@@ -3747,6 +4101,110 @@ Content-Type: ${safeType}\r
       if (hasUnsaved) {
         await activateInline(entry);
       }
+    }
+    async function handleNativeSave(img, listName) {
+      const dest = getDestination(plugin.id);
+      if (dest.mode !== "karakeep" || !dest.syncNativeSave) return;
+      if (!getConfig() || !hasGmStorage() || !hasGmRequest() || needsAuth) return;
+      const url = img?.currentSrc || img?.src || "";
+      if (!url || !plugin.isEligibleImage(img)) return;
+      const candidates = buildImageCandidates(img, plugin);
+      if (candidates.length === 0) return;
+      const imageKey = plugin.getImageKey(url);
+      const title = pickTitle(
+        plugin.getTitleCandidates(img),
+        plugin.label,
+        plugin
+      );
+      const sourceUrl = plugin.getSourcePageUrl(img);
+      await enqueue(async () => {
+        let resolved;
+        try {
+          resolved = await findOrCreateListByName(listName);
+        } catch (error) {
+          console.warn("[karakeep] couldn't resolve matching list", error);
+          if (error instanceof SaveError && error.code === "auth") {
+            needsAuth = error.status === 401;
+            overlay.showNotice(
+              error.status === 403 ? "Karakeep sync needs lists:read and lists:readwrite API scopes." : "Karakeep rejected the API key. Check settings."
+            );
+          } else {
+            overlay.showNotice(`Karakeep list "${listName}" couldn't be synced.`);
+          }
+          return;
+        }
+        const existingBookmarkId = getKarakeepBookmarkId(imageKey);
+        if (existingBookmarkId) {
+          try {
+            await addBookmarkToList(resolved.list.id, existingBookmarkId);
+          } catch (error) {
+            if (error instanceof SaveError && error.status === 404) {
+              clearListsCache();
+              try {
+                resolved = await findOrCreateListByName(listName, {
+                  forceRefresh: true
+                });
+                await addBookmarkToList(resolved.list.id, existingBookmarkId);
+              } catch (retryError) {
+                console.warn(
+                  "[karakeep] couldn't attach saved pin to list",
+                  retryError
+                );
+                overlay.showNotice(describeListError(retryError));
+                return;
+              }
+            } else {
+              console.warn("[karakeep] couldn't attach saved pin to list", error);
+              overlay.showNotice(describeListError(error));
+              return;
+            }
+          }
+          overlay.showNotice(
+            resolved.created ? `Created Karakeep list "${resolved.list.name}" & added pin` : `Added to Karakeep list "${resolved.list.name}"`
+          );
+          inlineManager?.syncAll();
+          return;
+        }
+        const result = await performSave({
+          candidates,
+          imageKey,
+          title,
+          sourceUrl,
+          listId: resolved.list.id
+        });
+        if (result.ok) {
+          needsAuth = false;
+          let warning = result.warning;
+          if (result.listNotFound && result.bookmarkId) {
+            clearListsCache();
+            try {
+              resolved = await findOrCreateListByName(listName, {
+                forceRefresh: true
+              });
+              await addBookmarkToList(resolved.list.id, result.bookmarkId);
+              warning = void 0;
+            } catch (retryError) {
+              warning = describeListError(retryError);
+            }
+          }
+          overlay.showNotice(
+            warning || (resolved.created ? `Created Karakeep list "${resolved.list.name}" & saved pin` : `Saved to Karakeep list "${resolved.list.name}"`)
+          );
+          inlineManager?.syncAll();
+          return;
+        }
+        if (result.code === "auth") {
+          needsAuth = true;
+        }
+        overlay.showNotice(
+          `Karakeep sync failed: ${result.message || ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other}`
+        );
+      });
+    }
+    if (typeof plugin.observeNativeSave === "function") {
+      plugin.observeNativeSave(({ img, listName }) => {
+        void handleNativeSave(img, listName);
+      });
     }
     if (isInlineMode) {
       inlineManager = new InlineManager({

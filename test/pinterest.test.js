@@ -3,7 +3,11 @@ import { test } from "node:test";
 
 import { cleanTitle, pickTitle } from "../src/core/naming.js";
 import {
+  cleanBoardName,
   cleanPinterestTitle,
+  extractBoardNameFromRow,
+  extractSavedToastBoardName,
+  findBoardNameInScope,
   isPinimgUrl,
   normalizePinimgUrl,
   originalPinimgUrl,
@@ -193,4 +197,147 @@ test("pinterest.findInlineTargets injects beside hover and closeup action button
   assert.equal(targets[1].container, hoverBar);
   assert.equal(targets[1].variant, "pill");
   assert.deepEqual(targets[1].getImages(), [pinImg]);
+});
+
+test("Pinterest board name helpers clean dropdowns, picker rows, and toasts including Profile", () => {
+  assert.equal(cleanBoardName("Architecture"), "Architecture");
+  assert.equal(cleanBoardName("Profile"), "Profile");
+  assert.equal(
+    cleanBoardName("Select a board you want to save to: Minimalism"),
+    "Minimalism",
+  );
+  assert.equal(cleanBoardName("UI Design Save"), "UI Design");
+  assert.equal(cleanBoardName("Save"), "");
+  assert.equal(cleanBoardName("Create board"), "");
+
+  assert.equal(
+    extractSavedToastBoardName("Saved to Cozy Interiors · View"),
+    "Cozy Interiors",
+  );
+  assert.equal(extractSavedToastBoardName("Saved to Profile"), "Profile");
+
+  const dropdownScope = {
+    querySelectorAll: () => [
+      {
+        textContent: "  Architecture  ",
+        getAttribute: () => "",
+      },
+    ],
+  };
+  assert.equal(findBoardNameInScope(dropdownScope), "Architecture");
+
+  const rowWithSaveButton = {
+    nodeType: 1,
+    tagName: "DIV",
+    getAttribute: (name) =>
+      name === "data-test-id" ? "board-row-Wallpapers" : null,
+    querySelector: () => null,
+    childNodes: [
+      { nodeType: 3, nodeValue: "Wallpapers" },
+      { nodeType: 1, tagName: "BUTTON", textContent: "Save", childNodes: [] },
+    ],
+  };
+  assert.equal(extractBoardNameFromRow(rowWithSaveButton), "Wallpapers");
+});
+
+test("pinterest.observeNativeSave detects direct Save clicks and board picker selections", () => {
+  const originalDocument = globalThis.document;
+  const originalLocation = globalThis.location;
+  let clickHandler = null;
+
+  const pinImg = {
+    currentSrc: size("736x"),
+    naturalWidth: 736,
+    naturalHeight: 1100,
+    getBoundingClientRect: () => ({ width: 236, height: 350 }),
+  };
+  const boardDropdown = {
+    nodeType: 1,
+    textContent: "Profile",
+    getAttribute: () => "",
+    closest: (sel) => {
+      if (sel.includes("board-dropdown-select-button")) return boardDropdown;
+      if (sel.includes("pinWrapper")) return pinCard;
+      return null;
+    },
+  };
+  const saveButton = {
+    nodeType: 1,
+    textContent: "Save",
+    getAttribute: () => "Save",
+    closest: (sel) => {
+      if (sel.includes("PinBetterSaveButton")) return saveButton;
+      if (sel.includes("pinWrapper")) return pinCard;
+      return null;
+    },
+  };
+  const alreadySavedButton = {
+    nodeType: 1,
+    textContent: "Saved",
+    getAttribute: () => "Saved",
+    closest: (sel) => {
+      if (sel.includes("PinBetterSaveButton")) return alreadySavedButton;
+      if (sel.includes("pinWrapper")) return pinCard;
+      return null;
+    },
+  };
+  const pinCard = {
+    querySelectorAll: (sel) => {
+      if (sel === "img") return [pinImg];
+      if (sel.includes("board-dropdown-select-button")) return [boardDropdown];
+      return [];
+    },
+  };
+  const portalRow = {
+    nodeType: 1,
+    tagName: "DIV",
+    getAttribute: (name) =>
+      name === "data-test-id" ? "board-row-Illustrations" : null,
+    querySelector: () => null,
+    childNodes: [{ nodeType: 3, nodeValue: "Illustrations" }],
+    closest: (sel) => (sel.includes("board-row-") ? portalRow : null),
+  };
+
+  globalThis.document = {
+    addEventListener(type, fn) {
+      if (type === "click") clickHandler = fn;
+    },
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  globalThis.location = { pathname: "/" };
+
+  try {
+    const events = [];
+    const stop = pinterest.observeNativeSave((payload) => events.push(payload));
+
+    // Direct Save button syncs to the selected board ("Profile").
+    clickHandler({ button: 0, target: saveButton });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].img, pinImg);
+    assert.equal(events[0].listName, "Profile");
+
+    // Duplicate click within dedupe window is ignored.
+    clickHandler({ button: 0, target: saveButton });
+    assert.equal(events.length, 1);
+
+    // Already-"Saved" button is ignored.
+    clickHandler({ button: 0, target: alreadySavedButton });
+    assert.equal(events.length, 1);
+
+    // Opening the board dropdown remembers the pin, then clicking a portal row
+    // syncs to that chosen board ("Illustrations").
+    clickHandler({ button: 0, target: boardDropdown });
+    assert.equal(events.length, 1);
+    clickHandler({ button: 0, target: portalRow });
+    assert.equal(events.length, 2);
+    assert.equal(events[1].img, pinImg);
+    assert.equal(events[1].listName, "Illustrations");
+
+    stop();
+  } finally {
+    globalThis.document = originalDocument;
+    globalThis.location = originalLocation;
+  }
 });

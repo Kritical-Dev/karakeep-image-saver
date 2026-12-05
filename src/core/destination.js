@@ -38,14 +38,15 @@ export function sanitizeFolderPath(raw) {
 export function normalizeDestination(raw, pluginId) {
   const defaultFolder = sanitizeFolderPath(pluginId || "");
   if (!raw || typeof raw !== "object") {
-    return { mode: "karakeep", folder: defaultFolder };
+    return { mode: "karakeep", folder: defaultFolder, syncNativeSave: true };
   }
   const mode = raw.mode === "local" ? "local" : "karakeep";
   const folder =
     typeof raw.folder === "string"
       ? sanitizeFolderPath(raw.folder)
       : defaultFolder;
-  return { mode, folder };
+  const syncNativeSave = raw.syncNativeSave !== false;
+  return { mode, folder, syncNativeSave };
 }
 
 function loadAll() {
@@ -56,7 +57,7 @@ function loadAll() {
 }
 
 export function getDestination(pluginId) {
-  if (!pluginId) return { mode: "karakeep", folder: "" };
+  if (!pluginId) return { mode: "karakeep", folder: "", syncNativeSave: true };
   return normalizeDestination(loadAll()[pluginId], pluginId);
 }
 
