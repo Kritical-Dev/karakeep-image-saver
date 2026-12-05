@@ -18,6 +18,15 @@ import { SITE_PLUGINS } from "./src/plugins/index.js";
 const OUT_FILE = "karakeep-image-saver.user.js";
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
 
+function sampleHostFromMatch(pattern) {
+  const match = /^[a-z]+:\/\/([^/]+)\//i.exec(pattern);
+  if (!match) return undefined;
+  const host = match[1];
+  if (!host.includes("*")) return host;
+  if (!host.startsWith("*.")) return undefined;
+  return `www.${host.slice(2)}`;
+}
+
 function validatePlugins() {
   const owners = new Map();
 
@@ -35,6 +44,15 @@ function validatePlugins() {
         );
       }
       owners.set(pattern, plugin.id);
+
+      // `pageMatches` drives @match while `matchesHost` drives runtime
+      // selection; catch the two drifting apart (DES-1).
+      const host = sampleHostFromMatch(pattern);
+      if (host && !plugin.matchesHost(host)) {
+        throw new Error(
+          `plugin "${plugin.id}" declares @match ${pattern} but matchesHost("${host}") returns false`,
+        );
+      }
     }
   }
 }

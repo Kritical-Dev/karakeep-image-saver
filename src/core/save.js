@@ -34,50 +34,68 @@ export function describeListError(error) {
   return "Saved, but not added to the list";
 }
 
+/**
+ * Save one specific copy of the image.
+ *
+ * Once the bookmark exists this must not throw for a list problem: the caller
+ * would otherwise retry with a different copy and create a duplicate.
+ */
+async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
+  const image = await downloadImage(imageUrl);
+  const fileName = buildFileName(title, image.contentType);
+  const { assetId } = await uploadAsset(
+    image.blob,
+    fileName,
+    image.contentType,
+  );
+  const bookmark = await createBookmark({
+    assetId,
+    fileName,
+    title,
+    sourceUrl,
+  });
+  markSaved(imageKey, bookmark.id);
+
+  if (listId) {
+    try {
+      await addBookmarkToList(listId, bookmark.id);
+    } catch (error) {
+      console.warn("[karakeep] saved, but couldn't add to the list", error);
+      return { bookmarkId: bookmark.id, warning: describeListError(error) };
+    }
+  }
+
+  return { bookmarkId: bookmark.id };
+}
+
+/**
+ * Try each candidate copy, biggest first, until one saves. Only failures where
+ * a smaller copy could help (`retryable`) move on; auth and rate-limit problems
+ * stop immediately.
+ *
+ * `saveImage` is injectable so the ladder can be tested without the network.
+ */
 export async function performSave({
   candidates,
   imageKey,
   title,
   sourceUrl,
   listId,
+  saveImage = saveOne,
 }) {
   let lastError = null;
 
   for (const imageUrl of candidates) {
     try {
-      const image = await downloadImage(imageUrl);
-      const fileName = buildFileName(title, image.contentType);
-      const { assetId } = await uploadAsset(
-        image.blob,
-        fileName,
-        image.contentType,
-      );
-      const bookmark = await createBookmark({
-        assetId,
-        fileName,
+      const result = await saveImage(imageUrl, {
+        imageKey,
         title,
         sourceUrl,
+        listId,
       });
-      markSaved(imageKey, bookmark.id);
-
-      // The bookmark exists now, so never retry with another copy: that would
-      // create a duplicate.
-      if (listId) {
-        try {
-          await addBookmarkToList(listId, bookmark.id);
-        } catch (error) {
-          console.warn("[karakeep] saved, but couldn't add to the list", error);
-          return {
-            ok: true,
-            bookmarkId: bookmark.id,
-            warning: describeListError(error),
-          };
-        }
-      }
-      return { ok: true, bookmarkId: bookmark.id };
+      return { ok: true, ...result };
     } catch (error) {
       lastError = error;
-      // Auth and rate-limit problems won't be fixed by a smaller copy.
       if (!(error instanceof SaveError) || !error.retryable) {
         break;
       }

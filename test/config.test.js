@@ -6,17 +6,7 @@ import { normalizeConfig } from "../src/core/config.js";
 test("normalizeConfig trims and normalizes the server", () => {
   assert.deepEqual(
     normalizeConfig({ server: " https://example.com/ ", apiKey: " k " }),
-    {
-      server: "https://example.com",
-      apiKey: "k",
-      listId: undefined,
-      listName: undefined,
-    },
-  );
-  assert.equal(
-    normalizeConfig({ server: "https://example.com", apiKey: "k", listId: "" })
-      .listId,
-    undefined,
+    { server: "https://example.com", apiKey: "k", lists: {} },
   );
 });
 
@@ -32,13 +22,36 @@ test("normalizeConfig rejects unusable input", () => {
   assert.equal(normalizeConfig({ server: "example.com", apiKey: "k" }), null);
 });
 
-test("normalizeConfig keeps the default list", () => {
+test("normalizeConfig keeps per-site lists", () => {
   const config = normalizeConfig({
     server: "https://example.com",
     apiKey: "k",
-    listId: "list_1",
-    listName: "Inspiration",
+    lists: {
+      pinterest: { id: "list_1", name: "Inspiration" },
+      x: { id: "list_2", name: "Later" },
+    },
   });
-  assert.equal(config.listId, "list_1");
-  assert.equal(config.listName, "Inspiration");
+
+  assert.deepEqual(config.lists, {
+    pinterest: { id: "list_1", name: "Inspiration" },
+    x: { id: "list_2", name: "Later" },
+  });
+});
+
+test("normalizeConfig drops broken list entries", () => {
+  const config = normalizeConfig({
+    server: "https://example.com",
+    apiKey: "k",
+    lists: {
+      good: { id: "list_1", name: "Fine" },
+      noId: { name: "No id" },
+      emptyId: { id: "" },
+      notAnObject: "nope",
+      nullEntry: null,
+    },
+  });
+
+  assert.deepEqual(config.lists, {
+    good: { id: "list_1", name: "Fine" },
+  });
 });

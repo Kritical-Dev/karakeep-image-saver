@@ -4,7 +4,7 @@
  */
 
 import { getPluginForHost } from "../plugins/index.js";
-import { getConfig, saveConfig } from "./config.js";
+import { getConfig, getDefaultList, setDefaultList } from "./config.js";
 import { addBookmarkToList } from "./karakeep.js";
 import { pickTitle } from "./naming.js";
 import { ERROR_MESSAGES, describeListError, performSave } from "./save.js";
@@ -84,6 +84,7 @@ function start() {
   }
 
   const overlay = new Overlay({
+    pluginId: plugin.id,
     onActivate: () => activate(),
     onHoverStart: cancelHide,
     onHoverEnd: scheduleHide,
@@ -177,6 +178,7 @@ function start() {
     const title = pickTitle(plugin.getTitleCandidates(img), plugin.label);
     const sourceUrl = plugin.getSourcePageUrl(img);
     const candidates = buildImageCandidates(img, plugin);
+    const defaultList = getDefaultList(plugin.id);
 
     busy = true;
     overlay.setState("saving");
@@ -187,7 +189,7 @@ function start() {
         imageKey: key,
         title,
         sourceUrl,
-        listId: config.listId,
+        listId: defaultList?.id,
       }),
     );
 
@@ -198,7 +200,7 @@ function start() {
       overlay.setState(
         "saved",
         result.warning ??
-          (config.listName ? `Saved to ${config.listName}` : undefined),
+          (defaultList?.name ? `Saved to ${defaultList.name}` : undefined),
       );
       setTimeout(() => {
         if (current?.key === key) hideNow();
@@ -244,17 +246,17 @@ function start() {
 
   async function selectList(list) {
     if (!list) {
-      saveConfig({ listId: undefined, listName: undefined });
+      setDefaultList(plugin.id, null);
       if (current) {
         overlay.setState(
           isSaved(current.key) ? "saved" : "idle",
-          "New saves go to your inbox",
+          "New saves from this site go to your inbox",
         );
       }
       return;
     }
 
-    saveConfig({ listId: list.id, listName: list.name });
+    setDefaultList(plugin.id, list);
     if (!getConfig() || !current) return;
 
     const existing = getSavedEntry(current.key);

@@ -5,7 +5,7 @@
  * CSS can't reach it and its React tree is never modified.
  */
 
-import { getConfig, saveConfig } from "./config.js";
+import { getConfig, getDefaultList, saveConfig } from "./config.js";
 import { SaveError } from "./http.js";
 import { describeTestError, fetchLists, testConnection } from "./karakeep.js";
 
@@ -335,7 +335,9 @@ export class Overlay {
 
   renderMenuError(error) {
     let message = "Couldn't load your lists.";
-    if (error instanceof SaveError && error.code === "auth") {
+    if (!getConfig()) {
+      message = "Set your Karakeep server and API key first.";
+    } else if (error instanceof SaveError && error.code === "auth") {
       message =
         "Your API key needs the lists scopes (lists:read, lists:readwrite).";
     } else if (error instanceof SaveError) {
@@ -346,17 +348,17 @@ export class Overlay {
 
   renderMenuLists(lists) {
     this.menu.textContent = "";
-    const config = getConfig();
+    const defaultList = getDefaultList(this.handlers.pluginId);
 
     const header = document.createElement("div");
     header.className = "ks-menu-header";
     header.textContent = "Save to list";
 
     const body = document.createElement("div");
-    body.append(this.menuItem("No list (inbox)", !config?.listId, null));
+    body.append(this.menuItem("No list (inbox)", !defaultList, null));
     for (const list of lists) {
       const label = list.icon ? `${list.icon} ${list.name}` : list.name;
-      body.append(this.menuItem(label, config?.listId === list.id, list));
+      body.append(this.menuItem(label, defaultList?.id === list.id, list));
     }
     if (lists.length === 0) {
       const empty = document.createElement("div");
@@ -367,7 +369,7 @@ export class Overlay {
 
     const foot = document.createElement("div");
     foot.className = "ks-menu-foot";
-    foot.textContent = "Becomes the default for future saves.";
+    foot.textContent = "Becomes the default for this site.";
 
     this.menu.append(header, body, foot);
   }

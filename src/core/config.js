@@ -1,6 +1,9 @@
 /**
- * The extension's configuration: which Karakeep server to talk to, the API key,
- * and the default list for new saves.
+ * Configuration: which Karakeep server to talk to, the API key, and the default
+ * list per site.
+ *
+ * Lists are keyed by plugin id, so Pinterest and X can each save into their own
+ * Karakeep list. A site without an entry saves to the inbox.
  */
 
 import { resetSaved } from "./saved.js";
@@ -14,6 +17,28 @@ export function getConfig() {
   return config;
 }
 
+/** The list new saves from this site go into, if one is set. */
+export function getDefaultList(pluginId) {
+  return config?.lists?.[pluginId];
+}
+
+/**
+ * Set (or clear, with `null`) the default list for one site. Returns false when
+ * the configuration isn't usable yet.
+ */
+export function setDefaultList(pluginId, list) {
+  if (!pluginId) return false;
+
+  const lists = { ...config?.lists };
+  if (list?.id) {
+    lists[pluginId] = { id: list.id, name: list.name ?? "" };
+  } else {
+    delete lists[pluginId];
+  }
+
+  return saveConfig({ lists });
+}
+
 export function normalizeConfig(raw) {
   if (!raw || typeof raw !== "object") return null;
 
@@ -23,12 +48,22 @@ export function normalizeConfig(raw) {
   if (!server || !apiKey) return null;
   if (!/^https?:\/\//i.test(server)) return null;
 
-  const listId =
-    typeof raw.listId === "string" && raw.listId ? raw.listId : undefined;
-  const listName =
-    typeof raw.listName === "string" && raw.listName ? raw.listName : undefined;
+  return { server, apiKey, lists: normalizeLists(raw.lists) };
+}
 
-  return { server, apiKey, listId, listName };
+function normalizeLists(raw) {
+  if (!raw || typeof raw !== "object") return {};
+
+  const lists = {};
+  for (const [pluginId, entry] of Object.entries(raw)) {
+    if (!pluginId || !entry || typeof entry !== "object") continue;
+    if (typeof entry.id !== "string" || !entry.id) continue;
+    lists[pluginId] = {
+      id: entry.id,
+      name: typeof entry.name === "string" ? entry.name : "",
+    };
+  }
+  return lists;
 }
 
 /**
@@ -39,13 +74,17 @@ export function saveConfig(partial) {
   const normalized = normalizeConfig({ ...config, ...partial });
   if (!normalized) return false;
 
-  const serverChanged = !config || config.server !== normalized.server;
+  // Saved-image keys belong to one account on one server; drop them when either
+  // changes so we don't claim images are saved when they aren't.
+  const contextChanged =
+    !config ||
+    config.server !== normalized.server ||
+    config.apiKey !== normalized.apiKey;
+
   config = normalized;
   writeStorage(CONFIG_KEY, config);
 
-  if (serverChanged) {
-    // Saved-image keys belong to a server; don't claim images are saved on a
-    // different one.
+  if (contextChanged) {
     resetSaved();
   }
 

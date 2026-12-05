@@ -44,9 +44,10 @@ whenever Karakeep rejects the key.
 - **Left click** the button: save the image. The button shows a spinner, then a
   green check. Hover an image that is already saved and it shows a check
   immediately.
-- **Right click** the button: pick a list. The choice becomes the default for
-  later saves and is applied to the image under the button right away (saved
-  now, or attached to the existing bookmark). **No list (inbox)** clears it.
+- **Right click** the button: pick a list for **this site**. Each site keeps its
+  own default (Pinterest → “Inspiration”, X → “Later”), and the choice is
+  applied to the image under the button right away — saved now, or attached to
+  the existing bookmark. **No list (inbox)** clears it for that site.
 - **Manager menu → forget saved images** clears the local “already saved”
   memory, so a pin can be saved again (for example to replace a thumbnail saved
   before full-size support).
@@ -146,3 +147,5 @@ runtime. It only ever contacts the image URL and the server URL you enter.
   DOM.
 - The default list and the saved-image memory are per browser (userscript
   storage), not shared with the extension or other devices.
+- A site's default list is stored by plugin id; if you remove a plugin, its
+  entry stays in storage but is unused.

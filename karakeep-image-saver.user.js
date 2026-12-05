@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.2.0
+// @version      0.2.1
 // @description  Save images from supported sites to Karakeep with one click.
 // @run-at       document-idle
 // @noframes
@@ -244,23 +244,47 @@
   function getConfig() {
     return config;
   }
+  function getDefaultList(pluginId) {
+    return config?.lists?.[pluginId];
+  }
+  function setDefaultList(pluginId, list) {
+    if (!pluginId) return false;
+    const lists = { ...config?.lists };
+    if (list?.id) {
+      lists[pluginId] = { id: list.id, name: list.name ?? "" };
+    } else {
+      delete lists[pluginId];
+    }
+    return saveConfig({ lists });
+  }
   function normalizeConfig(raw) {
     if (!raw || typeof raw !== "object") return null;
     const server = typeof raw.server === "string" ? raw.server.trim().replace(/\/+$/, "") : "";
     const apiKey = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
     if (!server || !apiKey) return null;
     if (!/^https?:\/\//i.test(server)) return null;
-    const listId = typeof raw.listId === "string" && raw.listId ? raw.listId : void 0;
-    const listName = typeof raw.listName === "string" && raw.listName ? raw.listName : void 0;
-    return { server, apiKey, listId, listName };
+    return { server, apiKey, lists: normalizeLists(raw.lists) };
+  }
+  function normalizeLists(raw) {
+    if (!raw || typeof raw !== "object") return {};
+    const lists = {};
+    for (const [pluginId, entry] of Object.entries(raw)) {
+      if (!pluginId || !entry || typeof entry !== "object") continue;
+      if (typeof entry.id !== "string" || !entry.id) continue;
+      lists[pluginId] = {
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : ""
+      };
+    }
+    return lists;
   }
   function saveConfig(partial) {
     const normalized = normalizeConfig({ ...config, ...partial });
     if (!normalized) return false;
-    const serverChanged = !config || config.server !== normalized.server;
+    const contextChanged = !config || config.server !== normalized.server || config.apiKey !== normalized.apiKey;
     config = normalized;
     writeStorage(CONFIG_KEY, config);
-    if (serverChanged) {
+    if (contextChanged) {
       resetSaved();
     }
     return true;
@@ -649,43 +673,49 @@ Content-Type: ${contentType || "application/octet-stream"}\r
     }
     return "Saved, but not added to the list";
   }
+  async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
+    const image = await downloadImage(imageUrl);
+    const fileName = buildFileName(title, image.contentType);
+    const { assetId } = await uploadAsset(
+      image.blob,
+      fileName,
+      image.contentType
+    );
+    const bookmark = await createBookmark({
+      assetId,
+      fileName,
+      title,
+      sourceUrl
+    });
+    markSaved(imageKey, bookmark.id);
+    if (listId) {
+      try {
+        await addBookmarkToList(listId, bookmark.id);
+      } catch (error) {
+        console.warn("[karakeep] saved, but couldn't add to the list", error);
+        return { bookmarkId: bookmark.id, warning: describeListError(error) };
+      }
+    }
+    return { bookmarkId: bookmark.id };
+  }
   async function performSave({
     candidates,
     imageKey,
     title,
     sourceUrl,
-    listId
+    listId,
+    saveImage = saveOne
   }) {
     let lastError = null;
     for (const imageUrl of candidates) {
       try {
-        const image = await downloadImage(imageUrl);
-        const fileName = buildFileName(title, image.contentType);
-        const { assetId } = await uploadAsset(
-          image.blob,
-          fileName,
-          image.contentType
-        );
-        const bookmark = await createBookmark({
-          assetId,
-          fileName,
+        const result = await saveImage(imageUrl, {
+          imageKey,
           title,
-          sourceUrl
+          sourceUrl,
+          listId
         });
-        markSaved(imageKey, bookmark.id);
-        if (listId) {
-          try {
-            await addBookmarkToList(listId, bookmark.id);
-          } catch (error) {
-            console.warn("[karakeep] saved, but couldn't add to the list", error);
-            return {
-              ok: true,
-              bookmarkId: bookmark.id,
-              warning: describeListError(error)
-            };
-          }
-        }
-        return { ok: true, bookmarkId: bookmark.id };
+        return { ok: true, ...result };
       } catch (error) {
         lastError = error;
         if (!(error instanceof SaveError) || !error.retryable) {
@@ -1011,7 +1041,9 @@ Content-Type: ${contentType || "application/octet-stream"}\r
     }
     renderMenuError(error) {
       let message = "Couldn't load your lists.";
-      if (error instanceof SaveError && error.code === "auth") {
+      if (!getConfig()) {
+        message = "Set your Karakeep server and API key first.";
+      } else if (error instanceof SaveError && error.code === "auth") {
         message = "Your API key needs the lists scopes (lists:read, lists:readwrite).";
       } else if (error instanceof SaveError) {
         message = error.message;
@@ -1020,15 +1052,15 @@ Content-Type: ${contentType || "application/octet-stream"}\r
     }
     renderMenuLists(lists) {
       this.menu.textContent = "";
-      const config2 = getConfig();
+      const defaultList = getDefaultList(this.handlers.pluginId);
       const header = document.createElement("div");
       header.className = "ks-menu-header";
       header.textContent = "Save to list";
       const body = document.createElement("div");
-      body.append(this.menuItem("No list (inbox)", !config2?.listId, null));
+      body.append(this.menuItem("No list (inbox)", !defaultList, null));
       for (const list of lists) {
         const label = list.icon ? `${list.icon} ${list.name}` : list.name;
-        body.append(this.menuItem(label, config2?.listId === list.id, list));
+        body.append(this.menuItem(label, defaultList?.id === list.id, list));
       }
       if (lists.length === 0) {
         const empty = document.createElement("div");
@@ -1038,7 +1070,7 @@ Content-Type: ${contentType || "application/octet-stream"}\r
       }
       const foot = document.createElement("div");
       foot.className = "ks-menu-foot";
-      foot.textContent = "Becomes the default for future saves.";
+      foot.textContent = "Becomes the default for this site.";
       this.menu.append(header, body, foot);
     }
     menuItem(label, checked, list) {
@@ -1249,6 +1281,7 @@ Content-Type: ${contentType || "application/octet-stream"}\r
       return run;
     }
     const overlay = new Overlay({
+      pluginId: plugin.id,
       onActivate: () => activate(),
       onHoverStart: cancelHide,
       onHoverEnd: scheduleHide,
@@ -1329,6 +1362,7 @@ Content-Type: ${contentType || "application/octet-stream"}\r
       const title = pickTitle(plugin.getTitleCandidates(img), plugin.label);
       const sourceUrl = plugin.getSourcePageUrl(img);
       const candidates = buildImageCandidates(img, plugin);
+      const defaultList = getDefaultList(plugin.id);
       busy = true;
       overlay.setState("saving");
       const result = await enqueue(
@@ -1337,7 +1371,7 @@ Content-Type: ${contentType || "application/octet-stream"}\r
           imageKey: key,
           title,
           sourceUrl,
-          listId: config2.listId
+          listId: defaultList?.id
         })
       );
       busy = false;
@@ -1345,7 +1379,7 @@ Content-Type: ${contentType || "application/octet-stream"}\r
         needsAuth = false;
         overlay.setState(
           "saved",
-          result.warning ?? (config2.listName ? `Saved to ${config2.listName}` : void 0)
+          result.warning ?? (defaultList?.name ? `Saved to ${defaultList.name}` : void 0)
         );
         setTimeout(() => {
           if (current?.key === key) hideNow();
@@ -1385,16 +1419,16 @@ Content-Type: ${contentType || "application/octet-stream"}\r
     }
     async function selectList(list) {
       if (!list) {
-        saveConfig({ listId: void 0, listName: void 0 });
+        setDefaultList(plugin.id, null);
         if (current) {
           overlay.setState(
             isSaved(current.key) ? "saved" : "idle",
-            "New saves go to your inbox"
+            "New saves from this site go to your inbox"
           );
         }
         return;
       }
-      saveConfig({ listId: list.id, listName: list.name });
+      setDefaultList(plugin.id, list);
       if (!getConfig() || !current) return;
       const existing = getSavedEntry(current.key);
       if (existing?.id) {
