@@ -176,15 +176,32 @@
   }
 
   // src/core/storage.js
-  function readStorage(key, fallback) {
+  function hasGmStorage() {
+    return typeof GM_getValue === "function" && typeof GM_setValue === "function";
+  }
+  function readSecret(key, fallback) {
+    if (typeof GM_getValue !== "function") return fallback;
     try {
-      if (typeof GM_getValue === "function") {
-        const value = GM_getValue(key, fallback);
-        return value === void 0 ? fallback : value;
-      }
+      const value = GM_getValue(key, fallback);
+      return value === void 0 ? fallback : value;
     } catch (error) {
       console.warn("[karakeep] GM_getValue failed", error);
+      return fallback;
     }
+  }
+  function writeSecret(key, value) {
+    if (typeof GM_setValue !== "function") return false;
+    try {
+      GM_setValue(key, value);
+      return true;
+    } catch (error) {
+      console.warn("[karakeep] GM_setValue failed", error);
+      return false;
+    }
+  }
+  function readStorage(key, fallback) {
+    const fromManager = readSecret(key, void 0);
+    if (fromManager !== void 0) return fromManager;
     try {
       const raw = window.localStorage.getItem(`karakeep:${key}`);
       return raw ? JSON.parse(raw) : fallback;
@@ -193,14 +210,7 @@
     }
   }
   function writeStorage(key, value) {
-    try {
-      if (typeof GM_setValue === "function") {
-        GM_setValue(key, value);
-        return;
-      }
-    } catch (error) {
-      console.warn("[karakeep] GM_setValue failed", error);
-    }
+    if (writeSecret(key, value)) return;
     try {
       window.localStorage.setItem(`karakeep:${key}`, JSON.stringify(value));
     } catch (error) {
@@ -240,7 +250,7 @@
 
   // src/core/config.js
   var CONFIG_KEY = "karakeep.config";
-  var config = normalizeConfig(readStorage(CONFIG_KEY, null));
+  var config = normalizeConfig(readSecret(CONFIG_KEY, null));
   function getConfig() {
     return config;
   }
@@ -282,8 +292,12 @@
     const normalized = normalizeConfig({ ...config, ...partial });
     if (!normalized) return false;
     const contextChanged = !config || config.server !== normalized.server || config.apiKey !== normalized.apiKey;
+    const previous = config;
+    if (!writeSecret(CONFIG_KEY, normalized)) {
+      config = previous;
+      return false;
+    }
     config = normalized;
-    writeStorage(CONFIG_KEY, config);
     if (contextChanged) {
       resetSaved();
     }
@@ -1172,10 +1186,11 @@ Content-Type: ${contentType || "application/octet-stream"}\r
       this.settingsOpen = true;
       const config2 = getConfig();
       const { serverInput, keyInput, status, root } = this.panel;
+      const storageProblem = hasGmStorage() ? void 0 : "This userscript manager isn't providing GM_setValue, so the API key can't be stored safely.";
       serverInput.value = config2?.server || "";
       keyInput.value = config2?.apiKey || "";
-      status.textContent = message || "";
-      status.dataset.tone = message ? "error" : "";
+      status.textContent = storageProblem || message || "";
+      status.dataset.tone = storageProblem || message ? "error" : "";
       root.classList.add("visible");
       setTimeout(() => serverInput.focus(), 0);
     }
@@ -1192,6 +1207,13 @@ Content-Type: ${contentType || "application/octet-stream"}\r
       const { serverInput, keyInput, submit } = this.panel;
       const server = serverInput.value.trim();
       const apiKey = keyInput.value.trim();
+      if (!hasGmStorage()) {
+        this.setStatus(
+          "This userscript manager isn't providing GM_setValue, so the API key can't be stored safely. Enable the storage grant and reload.",
+          "error"
+        );
+        return;
+      }
       if (!/^https?:\/\//i.test(server) || !apiKey) {
         this.setStatus("Enter a server URL and an API key.", "error");
         return;
@@ -1268,6 +1290,11 @@ Content-Type: ${contentType || "application/octet-stream"}\r
   function start() {
     const plugin = getPluginForHost(location.hostname);
     if (!plugin) return;
+    if (!hasGmStorage()) {
+      console.warn(
+        "[karakeep] GM_setValue is unavailable, so the API key cannot be stored. Enable the userscript manager's storage grant."
+      );
+    }
     let current = null;
     let hideTimer;
     let lastPointerCheck = 0;
@@ -1345,6 +1372,10 @@ Content-Type: ${contentType || "application/octet-stream"}\r
     }
     async function activate() {
       if (!current) return;
+      if (!hasGmStorage()) {
+        overlay.openSettings();
+        return;
+      }
       const config2 = getConfig();
       if (!config2) {
         overlay.openSettings(

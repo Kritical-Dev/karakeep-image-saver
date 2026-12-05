@@ -7,11 +7,11 @@
  */
 
 import { resetSaved } from "./saved.js";
-import { readStorage, writeStorage } from "./storage.js";
+import { readSecret, writeSecret } from "./storage.js";
 
 export const CONFIG_KEY = "karakeep.config";
 
-let config = normalizeConfig(readStorage(CONFIG_KEY, null));
+let config = normalizeConfig(readSecret(CONFIG_KEY, null));
 
 export function getConfig() {
   return config;
@@ -68,7 +68,8 @@ function normalizeLists(raw) {
 
 /**
  * Merge a partial update into the stored configuration. Returns false when the
- * result is not a usable configuration.
+ * result is not a usable configuration, or when the key can't be persisted
+ * safely.
  */
 export function saveConfig(partial) {
   const normalized = normalizeConfig({ ...config, ...partial });
@@ -81,8 +82,15 @@ export function saveConfig(partial) {
     config.server !== normalized.server ||
     config.apiKey !== normalized.apiKey;
 
+  const previous = config;
+  if (!writeSecret(CONFIG_KEY, normalized)) {
+    // No safe storage: refuse instead of keeping a key that would silently
+    // disappear on reload.
+    config = previous;
+    return false;
+  }
+
   config = normalized;
-  writeStorage(CONFIG_KEY, config);
 
   if (contextChanged) {
     resetSaved();

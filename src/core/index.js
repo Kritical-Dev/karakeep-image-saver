@@ -9,6 +9,7 @@ import { addBookmarkToList } from "./karakeep.js";
 import { pickTitle } from "./naming.js";
 import { ERROR_MESSAGES, describeListError, performSave } from "./save.js";
 import { getSavedEntry, isSaved, resetSaved } from "./saved.js";
+import { hasGmStorage } from "./storage.js";
 import { Overlay } from "./ui.js";
 
 const MIN_IMAGE_SIZE = 120;
@@ -67,6 +68,12 @@ function isLargeEnough(img, rect) {
 function start() {
   const plugin = getPluginForHost(location.hostname);
   if (!plugin) return;
+
+  if (!hasGmStorage()) {
+    console.warn(
+      "[karakeep] GM_setValue is unavailable, so the API key cannot be stored. Enable the userscript manager's storage grant.",
+    );
+  }
 
   let current = null;
   let hideTimer;
@@ -158,6 +165,11 @@ function start() {
 
   async function activate() {
     if (!current) return;
+
+    if (!hasGmStorage()) {
+      overlay.openSettings();
+      return;
+    }
 
     const config = getConfig();
     if (!config) {

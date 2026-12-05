@@ -1,17 +1,46 @@
 /**
- * Userscript storage: `GM_*` when the manager provides it, `localStorage`
- * otherwise.
+ * Userscript storage.
+ *
+ * Two policies:
+ * - `readSecret` / `writeSecret` are for credentials and only ever use the
+ *   manager's storage. Falling back to `localStorage` would put the API key
+ *   where the page (and any script on it) can read it.
+ * - `readStorage` / `writeStorage` are for non-secret data (the saved-image
+ *   memory) and fall back to `localStorage` so the script still works when a
+ *   manager strips grants.
  */
 
-export function readStorage(key, fallback) {
+/** Whether the manager gives us persistent storage for credentials. */
+export function hasGmStorage() {
+  return typeof GM_getValue === "function" && typeof GM_setValue === "function";
+}
+
+export function readSecret(key, fallback) {
+  if (typeof GM_getValue !== "function") return fallback;
   try {
-    if (typeof GM_getValue === "function") {
-      const value = GM_getValue(key, fallback);
-      return value === undefined ? fallback : value;
-    }
+    const value = GM_getValue(key, fallback);
+    return value === undefined ? fallback : value;
   } catch (error) {
     console.warn("[karakeep] GM_getValue failed", error);
+    return fallback;
   }
+}
+
+export function writeSecret(key, value) {
+  if (typeof GM_setValue !== "function") return false;
+  try {
+    GM_setValue(key, value);
+    return true;
+  } catch (error) {
+    console.warn("[karakeep] GM_setValue failed", error);
+    return false;
+  }
+}
+
+export function readStorage(key, fallback) {
+  const fromManager = readSecret(key, undefined);
+  if (fromManager !== undefined) return fromManager;
+
   try {
     const raw = window.localStorage.getItem(`karakeep:${key}`);
     return raw ? JSON.parse(raw) : fallback;
@@ -21,14 +50,8 @@ export function readStorage(key, fallback) {
 }
 
 export function writeStorage(key, value) {
-  try {
-    if (typeof GM_setValue === "function") {
-      GM_setValue(key, value);
-      return;
-    }
-  } catch (error) {
-    console.warn("[karakeep] GM_setValue failed", error);
-  }
+  if (writeSecret(key, value)) return;
+
   try {
     window.localStorage.setItem(`karakeep:${key}`, JSON.stringify(value));
   } catch (error) {

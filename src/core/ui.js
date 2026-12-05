@@ -8,6 +8,7 @@
 import { getConfig, getDefaultList, saveConfig } from "./config.js";
 import { SaveError } from "./http.js";
 import { describeTestError, fetchLists, testConnection } from "./karakeep.js";
+import { hasGmStorage } from "./storage.js";
 
 const ICONS = {
   idle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>',
@@ -490,10 +491,13 @@ export class Overlay {
 
     const config = getConfig();
     const { serverInput, keyInput, status, root } = this.panel;
+    const storageProblem = hasGmStorage()
+      ? undefined
+      : "This userscript manager isn't providing GM_setValue, so the API key can't be stored safely.";
     serverInput.value = config?.server || "";
     keyInput.value = config?.apiKey || "";
-    status.textContent = message || "";
-    status.dataset.tone = message ? "error" : "";
+    status.textContent = storageProblem || message || "";
+    status.dataset.tone = storageProblem || message ? "error" : "";
     root.classList.add("visible");
     setTimeout(() => serverInput.focus(), 0);
   }
@@ -514,6 +518,13 @@ export class Overlay {
     const server = serverInput.value.trim();
     const apiKey = keyInput.value.trim();
 
+    if (!hasGmStorage()) {
+      this.setStatus(
+        "This userscript manager isn't providing GM_setValue, so the API key can't be stored safely. Enable the storage grant and reload.",
+        "error",
+      );
+      return;
+    }
     if (!/^https?:\/\//i.test(server) || !apiKey) {
       this.setStatus("Enter a server URL and an API key.", "error");
       return;
