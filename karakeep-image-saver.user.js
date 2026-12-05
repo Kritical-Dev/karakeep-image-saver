@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.6.0
+// @version      0.6.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -3218,8 +3218,6 @@ Content-Type: ${safeType}\r
   }
 
   // src/core/index.js
-  var POINTER_THROTTLE_MS = 80;
-  var HIDE_DELAY_MS = 250;
   var SAVED_FLASH_MS = 1600;
   function start() {
     const plugin = getPluginForHost(location.hostname);
@@ -3238,9 +3236,8 @@ Content-Type: ${safeType}\r
     let current = null;
     let activeInlineEntry = null;
     let inlineManager = null;
-    let hideTimer;
+    let hoverFrame = 0;
     let flashTimer;
-    let lastPointerCheck = 0;
     let lastPointer = null;
     let buttonHovered = false;
     let busy = false;
@@ -3277,14 +3274,16 @@ Content-Type: ${safeType}\r
       onActivate: () => void activate(),
       onHoverStart: () => {
         buttonHovered = true;
-        cancelHide();
       },
       onHoverEnd: () => {
         buttonHovered = false;
-        scheduleHide();
+        if (lastPointer) {
+          scheduleHoverSync();
+        } else {
+          hideNow();
+        }
       },
       onMenuOpen: () => {
-        cancelHide();
         cancelFlash();
       },
       onSettingsChanged: () => {
@@ -3609,22 +3608,42 @@ Content-Type: ${safeType}\r
       lastPointer = null;
       hideNow();
     });
+    function scheduleHoverSync() {
+      if (hoverFrame) return;
+      hoverFrame = window.requestAnimationFrame(() => {
+        hoverFrame = 0;
+        if (!lastPointer) {
+          hideNow();
+          return;
+        }
+        syncHoverAt(lastPointer.x, lastPointer.y);
+      });
+    }
+    function syncHoverAt(x2, y) {
+      if (overlay.settingsOpen || overlay.menuOpen || busy) return;
+      if (buttonHovered) {
+        if (current?.img?.isConnected) {
+          overlay.positionButton(current.img.getBoundingClientRect());
+        }
+        return;
+      }
+      const img = findImageAt(x2, y, overlay.host);
+      if (!img) {
+        hideNow();
+        return;
+      }
+      if (current?.img === img) {
+        overlay.positionButton(img.getBoundingClientRect());
+        return;
+      }
+      showFor(img);
+    }
     function onPointerMove(event) {
       lastPointer = { x: event.clientX, y: event.clientY };
       if (overlay.settingsOpen || overlay.menuOpen || busy) return;
-      const now = performance.now();
-      if (now - lastPointerCheck < POINTER_THROTTLE_MS) return;
-      lastPointerCheck = now;
-      const img = findImageAt(event.clientX, event.clientY, overlay.host);
-      if (!img) {
-        scheduleHide();
-        return;
-      }
-      if (current?.img === img) return;
-      showFor(img);
+      scheduleHoverSync();
     }
     function showFor(img) {
-      cancelHide();
       cancelFlash();
       const url = img.currentSrc || img.src;
       if (!url || !plugin.isEligibleImage(img)) {
@@ -3691,7 +3710,6 @@ Content-Type: ${safeType}\r
       const defaultList = getDefaultList(plugin.id);
       busy = true;
       pendingList = void 0;
-      cancelHide();
       cancelFlash();
       overlay.setState("saving");
       const result = await enqueue(
@@ -3778,11 +3796,6 @@ Content-Type: ${safeType}\r
         flashTimer = void 0;
       }
     }
-    function scheduleHide() {
-      if (busy || overlay.menuOpen) return;
-      cancelHide();
-      hideTimer = window.setTimeout(hideNow, HIDE_DELAY_MS);
-    }
     function onScrollOrResize() {
       overlay.closeMenu();
       if (busy && current?.img?.isConnected) {
@@ -3794,17 +3807,14 @@ Content-Type: ${safeType}\r
         overlay.setButtonVisible(inView);
         return;
       }
-      hideNow();
-    }
-    function cancelHide() {
-      if (hideTimer !== void 0) {
-        window.clearTimeout(hideTimer);
-        hideTimer = void 0;
+      if (!lastPointer) {
+        hideNow();
+        return;
       }
+      scheduleHoverSync();
     }
     function hideNow() {
       if (busy) return;
-      cancelHide();
       cancelFlash();
       overlay.closeMenu();
       current = null;

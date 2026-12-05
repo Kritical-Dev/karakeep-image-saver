@@ -23,8 +23,6 @@ import {
 } from "./targeting.js";
 import { Overlay } from "./ui.js";
 
-const POINTER_THROTTLE_MS = 80;
-const HIDE_DELAY_MS = 250;
 const SAVED_FLASH_MS = 1600;
 
 function start() {
@@ -47,9 +45,8 @@ function start() {
   let current = null;
   let activeInlineEntry = null;
   let inlineManager = null;
-  let hideTimer;
+  let hoverFrame = 0;
   let flashTimer;
-  let lastPointerCheck = 0;
   let lastPointer = null;
   let buttonHovered = false;
   let busy = false;
@@ -92,14 +89,16 @@ function start() {
     onActivate: () => void activate(),
     onHoverStart: () => {
       buttonHovered = true;
-      cancelHide();
     },
     onHoverEnd: () => {
       buttonHovered = false;
-      scheduleHide();
+      if (lastPointer) {
+        scheduleHoverSync();
+      } else {
+        hideNow();
+      }
     },
     onMenuOpen: () => {
-      cancelHide();
       cancelFlash();
     },
     onSettingsChanged: () => {
@@ -502,25 +501,46 @@ function start() {
     hideNow();
   });
 
-  function onPointerMove(event) {
-    lastPointer = { x: event.clientX, y: event.clientY };
+  function scheduleHoverSync() {
+    if (hoverFrame) return;
+    hoverFrame = window.requestAnimationFrame(() => {
+      hoverFrame = 0;
+      if (!lastPointer) {
+        hideNow();
+        return;
+      }
+      syncHoverAt(lastPointer.x, lastPointer.y);
+    });
+  }
+
+  function syncHoverAt(x, y) {
     if (overlay.settingsOpen || overlay.menuOpen || busy) return;
-
-    const now = performance.now();
-    if (now - lastPointerCheck < POINTER_THROTTLE_MS) return;
-    lastPointerCheck = now;
-
-    const img = findImageAt(event.clientX, event.clientY, overlay.host);
-    if (!img) {
-      scheduleHide();
+    if (buttonHovered) {
+      if (current?.img?.isConnected) {
+        overlay.positionButton(current.img.getBoundingClientRect());
+      }
       return;
     }
-    if (current?.img === img) return;
+
+    const img = findImageAt(x, y, overlay.host);
+    if (!img) {
+      hideNow();
+      return;
+    }
+    if (current?.img === img) {
+      overlay.positionButton(img.getBoundingClientRect());
+      return;
+    }
     showFor(img);
   }
 
+  function onPointerMove(event) {
+    lastPointer = { x: event.clientX, y: event.clientY };
+    if (overlay.settingsOpen || overlay.menuOpen || busy) return;
+    scheduleHoverSync();
+  }
+
   function showFor(img) {
-    cancelHide();
     cancelFlash();
 
     const url = img.currentSrc || img.src;
@@ -598,7 +618,6 @@ function start() {
 
     busy = true;
     pendingList = undefined;
-    cancelHide();
     cancelFlash();
     overlay.setState("saving");
 
@@ -702,12 +721,6 @@ function start() {
     }
   }
 
-  function scheduleHide() {
-    if (busy || overlay.menuOpen) return;
-    cancelHide();
-    hideTimer = window.setTimeout(hideNow, HIDE_DELAY_MS);
-  }
-
   function onScrollOrResize() {
     overlay.closeMenu();
     if (busy && current?.img?.isConnected) {
@@ -719,19 +732,17 @@ function start() {
       overlay.setButtonVisible(inView);
       return;
     }
-    hideNow();
-  }
-
-  function cancelHide() {
-    if (hideTimer !== undefined) {
-      window.clearTimeout(hideTimer);
-      hideTimer = undefined;
+    if (!lastPointer) {
+      hideNow();
+      return;
     }
+    // Keep the button locked to whichever image is currently under the cursor
+    // as the page scrolls, or hide immediately when scrolling onto blank space.
+    scheduleHoverSync();
   }
 
   function hideNow() {
     if (busy) return;
-    cancelHide();
     cancelFlash();
     overlay.closeMenu();
     current = null;

@@ -2,6 +2,11 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.6.1 — 2026-12-05
+
+### Changed
+- **Pinterest hover button strictly tied to image hover:** Removed the 250 ms hide delay and synced hover/position via `requestAnimationFrame` on both pointer movement and scroll, so the button tracks the hovered pin smoothly while scrolling and hides immediately the moment the cursor leaves an image.
+
 ## 0.6.0 — 2026-12-05
 
 ### Added
