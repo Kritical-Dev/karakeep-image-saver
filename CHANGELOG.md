@@ -2,6 +2,11 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.7.1 — 2026-12-05
+
+### Fixed
+- **Zero-delay Pinterest hover button injection:** Scan synchronously inside the `MutationObserver` microtask (before first paint) when external DOM nodes are inserted, while ignoring our own `[data-karakeep-inline]` mounts and coalescing same-frame bursts to the next animation frame. The injected pill button now appears on the exact same frame as Pinterest's native hover buttons.
+
 ## 0.7.0 — 2026-12-05
 
 ### Changed

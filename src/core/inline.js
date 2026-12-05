@@ -204,6 +204,31 @@ export function areTargetImagesSaved(images, plugin, checkSaved = isSaved) {
   });
 }
 
+export function classifyMutations(records) {
+  let hasExternalChange = false;
+  let hasExternalAddition = false;
+
+  for (const record of records || []) {
+    if (record.type === "childList") {
+      for (const node of record.addedNodes || []) {
+        if (node.nodeType === 1 && node.hasAttribute?.(INLINE_ATTR)) continue;
+        hasExternalChange = true;
+        if (node.nodeType === 1) {
+          hasExternalAddition = true;
+        }
+      }
+      for (const node of record.removedNodes || []) {
+        if (node.nodeType === 1 && node.hasAttribute?.(INLINE_ATTR)) continue;
+        hasExternalChange = true;
+      }
+    } else {
+      hasExternalChange = true;
+    }
+  }
+
+  return { hasExternalChange, hasExternalAddition };
+}
+
 export class InlineManager {
   constructor({ plugin, getOptions, onActivate, onContextMenu }) {
     this.plugin = plugin;
@@ -214,6 +239,8 @@ export class InlineManager {
     this.entries = new Set();
     this.observer = null;
     this.scanTimer = undefined;
+    this.frameId = 0;
+    this.pendingFrameScan = false;
     this.onScroll = () => this.scheduleScan();
     this.onPopState = () => this.scheduleScan();
   }
@@ -222,7 +249,9 @@ export class InlineManager {
     this.scan();
 
     if (typeof MutationObserver === "function" && document.body) {
-      this.observer = new MutationObserver(() => this.scheduleScan());
+      this.observer = new MutationObserver((records) =>
+        this.onMutations(records),
+      );
       this.observer.observe(document.body, {
         childList: true,
         subtree: true,
@@ -235,10 +264,12 @@ export class InlineManager {
   }
 
   destroy() {
-    if (this.scanTimer !== undefined) {
-      window.clearTimeout(this.scanTimer);
-      this.scanTimer = undefined;
+    this.cancelScheduledScan();
+    if (this.frameId && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(this.frameId);
     }
+    this.frameId = 0;
+    this.pendingFrameScan = false;
     this.observer?.disconnect();
     this.observer = null;
     window.removeEventListener("scroll", this.onScroll);
@@ -248,6 +279,45 @@ export class InlineManager {
       this.mountedByContainer.delete(entry.target.container);
     }
     this.entries.clear();
+  }
+
+  cancelScheduledScan() {
+    if (this.scanTimer !== undefined) {
+      window.clearTimeout(this.scanTimer);
+      this.scanTimer = undefined;
+    }
+  }
+
+  onMutations(records) {
+    const { hasExternalChange, hasExternalAddition } =
+      classifyMutations(records);
+    if (!hasExternalChange) return;
+
+    if (hasExternalAddition) {
+      if (!this.frameId) {
+        // Scan synchronously inside the MutationObserver microtask (before the
+        // browser paints) so hover-mounted buttons appear in the exact same
+        // frame as the site's own native buttons.
+        this.cancelScheduledScan();
+        this.scan();
+        if (typeof window.requestAnimationFrame === "function") {
+          this.frameId = window.requestAnimationFrame(() => {
+            this.frameId = 0;
+            if (this.pendingFrameScan) {
+              this.pendingFrameScan = false;
+              this.scan();
+            }
+          });
+        }
+        return;
+      }
+      // Coalesce additional DOM insertions within the same frame to run right
+      // before the next paint rather than waiting for the debounce timer.
+      this.pendingFrameScan = true;
+      return;
+    }
+
+    this.scheduleScan();
   }
 
   scheduleScan() {

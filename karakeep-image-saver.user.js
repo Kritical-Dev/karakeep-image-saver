@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.7.0
+// @version      0.7.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -3094,6 +3094,28 @@ Content-Type: ${safeType}\r
       return checkSaved(item.key, itemMode);
     });
   }
+  function classifyMutations(records) {
+    let hasExternalChange = false;
+    let hasExternalAddition = false;
+    for (const record of records || []) {
+      if (record.type === "childList") {
+        for (const node of record.addedNodes || []) {
+          if (node.nodeType === 1 && node.hasAttribute?.(INLINE_ATTR)) continue;
+          hasExternalChange = true;
+          if (node.nodeType === 1) {
+            hasExternalAddition = true;
+          }
+        }
+        for (const node of record.removedNodes || []) {
+          if (node.nodeType === 1 && node.hasAttribute?.(INLINE_ATTR)) continue;
+          hasExternalChange = true;
+        }
+      } else {
+        hasExternalChange = true;
+      }
+    }
+    return { hasExternalChange, hasExternalAddition };
+  }
   var InlineManager = class {
     constructor({ plugin, getOptions, onActivate, onContextMenu }) {
       this.plugin = plugin;
@@ -3104,13 +3126,17 @@ Content-Type: ${safeType}\r
       this.entries = /* @__PURE__ */ new Set();
       this.observer = null;
       this.scanTimer = void 0;
+      this.frameId = 0;
+      this.pendingFrameScan = false;
       this.onScroll = () => this.scheduleScan();
       this.onPopState = () => this.scheduleScan();
     }
     start() {
       this.scan();
       if (typeof MutationObserver === "function" && document.body) {
-        this.observer = new MutationObserver(() => this.scheduleScan());
+        this.observer = new MutationObserver(
+          (records) => this.onMutations(records)
+        );
         this.observer.observe(document.body, {
           childList: true,
           subtree: true,
@@ -3122,10 +3148,12 @@ Content-Type: ${safeType}\r
       window.addEventListener("popstate", this.onPopState);
     }
     destroy() {
-      if (this.scanTimer !== void 0) {
-        window.clearTimeout(this.scanTimer);
-        this.scanTimer = void 0;
+      this.cancelScheduledScan();
+      if (this.frameId && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(this.frameId);
       }
+      this.frameId = 0;
+      this.pendingFrameScan = false;
       this.observer?.disconnect();
       this.observer = null;
       window.removeEventListener("scroll", this.onScroll);
@@ -3135,6 +3163,35 @@ Content-Type: ${safeType}\r
         this.mountedByContainer.delete(entry.target.container);
       }
       this.entries.clear();
+    }
+    cancelScheduledScan() {
+      if (this.scanTimer !== void 0) {
+        window.clearTimeout(this.scanTimer);
+        this.scanTimer = void 0;
+      }
+    }
+    onMutations(records) {
+      const { hasExternalChange, hasExternalAddition } = classifyMutations(records);
+      if (!hasExternalChange) return;
+      if (hasExternalAddition) {
+        if (!this.frameId) {
+          this.cancelScheduledScan();
+          this.scan();
+          if (typeof window.requestAnimationFrame === "function") {
+            this.frameId = window.requestAnimationFrame(() => {
+              this.frameId = 0;
+              if (this.pendingFrameScan) {
+                this.pendingFrameScan = false;
+                this.scan();
+              }
+            });
+          }
+          return;
+        }
+        this.pendingFrameScan = true;
+        return;
+      }
+      this.scheduleScan();
     }
     scheduleScan() {
       if (this.scanTimer !== void 0) return;
