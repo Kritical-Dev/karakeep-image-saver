@@ -3,31 +3,79 @@
  *
  * The server only deduplicates link bookmarks, so a second click on the same
  * image would upload it again. This is keyed by the plugin's `getImageKey`.
+ *
+ * Re-reads storage on access/write so multiple open tabs merge rather than
+ * clobber each other's entries.
  */
 
 import { readStorage, writeStorage } from "./storage.js";
 
 export const SAVED_KEY = "karakeep.saved";
-
-const MAX_ENTRIES = 2000;
-
-let savedImages = load();
+export const MAX_ENTRIES = 2000;
 
 function load() {
   const raw = readStorage(SAVED_KEY, {});
-  return raw && typeof raw === "object" ? raw : {};
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? { ...raw }
+    : {};
+}
+
+function isLegacyLocalEntry(entry) {
+  return typeof entry?.id === "string" && entry.id.startsWith("local:");
 }
 
 export function isSaved(key) {
-  return Boolean(savedImages[key]);
+  return Boolean(load()[key]);
+}
+
+/**
+ * Check whether an item has been saved to a specific destination (`"karakeep"`
+ * or `"local"`). Backward-compatible with legacy `{ id: "local:..." }` records.
+ */
+export function isSavedForMode(key, mode = "karakeep") {
+  const entry = load()[key];
+  if (!entry) return false;
+  if (mode === "local") {
+    return Boolean(entry.localPath || isLegacyLocalEntry(entry));
+  }
+  return Boolean(entry.id && !isLegacyLocalEntry(entry));
 }
 
 export function getSavedEntry(key) {
-  return savedImages[key];
+  return load()[key];
 }
 
-export function markSaved(key, bookmarkId) {
-  savedImages[key] = { at: Date.now(), id: bookmarkId };
+/** Return the Karakeep bookmark ID for `key`, ignoring local-only records. */
+export function getKarakeepBookmarkId(key) {
+  const entry = load()[key];
+  if (!entry?.id || isLegacyLocalEntry(entry)) return undefined;
+  return entry.id;
+}
+
+export function markSaved(key, ref, optionsOrNow = Date.now()) {
+  const options =
+    typeof optionsOrNow === "number"
+      ? { now: optionsOrNow, mode: "karakeep" }
+      : {
+          now: optionsOrNow?.now ?? Date.now(),
+          mode: optionsOrNow?.mode === "local" ? "local" : "karakeep",
+        };
+
+  const savedImages = load();
+  const prev =
+    savedImages[key] && typeof savedImages[key] === "object"
+      ? { ...savedImages[key] }
+      : {};
+  if (isLegacyLocalEntry(prev)) {
+    prev.localPath = prev.localPath || prev.id.slice("local:".length);
+    delete prev.id;
+  }
+
+  if (options.mode === "local") {
+    savedImages[key] = { ...prev, at: options.now, localPath: ref };
+  } else {
+    savedImages[key] = { ...prev, at: options.now, id: ref };
+  }
 
   const keys = Object.keys(savedImages);
   if (keys.length > MAX_ENTRIES) {
@@ -41,6 +89,5 @@ export function markSaved(key, bookmarkId) {
 }
 
 export function resetSaved() {
-  savedImages = {};
-  writeStorage(SAVED_KEY, savedImages);
+  writeStorage(SAVED_KEY, {});
 }

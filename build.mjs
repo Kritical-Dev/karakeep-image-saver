@@ -67,12 +67,21 @@ function banner() {
     ),
   ].sort();
 
+  const repoUrl = "https://github.com/Kritical-Dev/karakeep-image-saver";
+  const rawScriptUrl =
+    "https://raw.githubusercontent.com/Kritical-Dev/karakeep-image-saver/main/karakeep-image-saver.user.js";
+
   const lines = [
     "// ==UserScript==",
     "// @name         Karakeep: save images",
     "// @namespace    karakeep.image-saver",
     `// @version      ${pkg.version}`,
-    "// @description  Save images from supported sites to Karakeep with one click.",
+    `// @license      ${pkg.license}`,
+    "// @description  Save images from supported sites to Karakeep or local folders with one click.",
+    `// @homepageURL  ${repoUrl}`,
+    `// @supportURL   ${repoUrl}/issues`,
+    `// @updateURL    ${rawScriptUrl}`,
+    `// @downloadURL  ${rawScriptUrl}`,
     "// @run-at       document-idle",
     "// @noframes",
     ...matches.map((pattern) => `// @match        ${pattern}`),
@@ -81,6 +90,7 @@ function banner() {
     "// @grant        GM_setValue",
     "// @grant        GM_registerMenuCommand",
     "// @grant        GM_xmlhttpRequest",
+    "// @grant        GM_download",
     "// @connect      *",
     "// ==/UserScript==",
     "//",

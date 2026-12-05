@@ -1,17 +1,21 @@
 # Karakeep: save images (userscript)
 
-Hover an image on a supported site and a small Karakeep button appears at its
-bottom-right. One click saves it as an **asset bookmark** — no popup, no dialog.
+One-click saving for supported sites — either to your self-hosted **Karakeep**
+server as an asset bookmark, or **directly to a local folder** inside your
+browser's `Downloads` directory (no Karakeep server required).
 
-Right-click the button to pick which list new saves go into.
-
-Supported sites: **Pinterest**. Adding another site is a single plugin file (see
-[Adding a site](#adding-a-site)).
+Supported sites: **Pinterest** (hover button) and **X / Twitter** (inline
+button in the tweet action bar and photo lightbox, matching TwitterMediaHarvest
+placement; saves photos to Karakeep or local folder, and always downloads
+videos & GIFs locally as `.mp4`). Adding another site is a single plugin file
+(see [Adding a site](#adding-a-site)).
 
 ## Install
 
-1. Install [Violentmonkey](https://violentmonkey.github.io/) (recommended) or
-   Tampermonkey.
+Supported userscript managers: **Violentmonkey** (recommended) and
+**Tampermonkey**.
+
+1. Install [Violentmonkey](https://violentmonkey.github.io/) or Tampermonkey.
 2. Build the script (or use the committed `karakeep-image-saver.user.js`):
 
    ```sh
@@ -26,18 +30,57 @@ Supported sites: **Pinterest**. Adding another site is a single plugin file (see
 
 1. In Karakeep: **Settings → API Keys → Add API key**, with these scopes:
    - `assets:readwrite` — upload the image
-   - `bookmarks:readwrite` — create the bookmark
+   - `bookmarks:readwrite` — create the bookmark (and test the connection)
    - `lists:read` and `lists:readwrite` — the right-click list menu
-   - `users:read` — optional, for “Save & test”
+   - `users:read` — optional; if omitted, “Save & test” falls back to
+     `/api/v1/bookmarks?limit=1`
 
    `fullaccess` works too. A dedicated key is best: revoke it without touching
    anything else.
 
 2. On a supported site, open the userscript manager's menu →
    **Karakeep: settings**, paste the server URL and key, then **Save & test**.
+   Once a valid server URL is entered, the panel shows a direct link to
+   `<server>/settings/api-keys`.
 
 The panel also opens by itself on the first click without a configuration, and
-whenever Karakeep rejects the key.
+whenever Karakeep rejects the key. Existing settings and saved-image memory are
+only overwritten after **Save & test** succeeds.
+
+### Local folder mode (no Karakeep required)
+
+Each site can independently save to a local subfolder inside `Downloads/` via
+`GM_download` (e.g., `Downloads/pinterest/` and `Downloads/x/`):
+
+1. In **Tampermonkey** (recommended on Firefox for subfolders): open
+   **Settings → Downloads → Download Mode** and set it to **Browser API**.
+2. On Pinterest or X, open **Karakeep: settings** (or right-click the Save
+   button → **Save locally to folder…**), set **Destination** to
+   **Local folder (Downloads)**, enter the subfolder for that site (defaults to
+   `pinterest` / `x`), and click **Save folder settings**.
+
+In Local folder mode on X, video and animated GIF tweets also display the Save
+button and download the highest-bitrate `.mp4` stream from `video.twimg.com`
+(extracted read-only from React player props with a syndication API fallback,
+without modifying X's network calls).
+
+### Auth proxies (Cloudflare Access, Authelia, Authentik, etc.)
+
+If your self-hosted Karakeep sits behind an auth proxy that expects custom
+request headers, expand **Extra headers (auth proxy, optional)** in the settings
+panel and enter a JSON object, e.g.:
+
+```json
+{
+  "CF-Access-Client-Id": "your-client-id.access",
+  "CF-Access-Client-Secret": "your-client-secret"
+}
+```
+
+Extra headers are stored in manager storage alongside your API key, validated
+against reserved headers (`Authorization`, `Content-Type`, `Host`,
+`Content-Length`), and sent **only** to your Karakeep server — never to image
+CDNs.
 
 ## Usage
 
@@ -46,11 +89,11 @@ whenever Karakeep rejects the key.
   immediately.
 - **Right click** the button: pick a list for **this site**. Each site keeps its
   own default (Pinterest → “Inspiration”, X → “Later”), and the choice is
-  applied to the image under the button right away — saved now, or attached to
-  the existing bookmark. **No list (inbox)** clears it for that site.
+  applied to the image under the button right away — saved now, attached after
+  an in-flight save finishes, or attached to the existing bookmark. **No list
+  (inbox)** clears it for that site.
 - **Manager menu → forget saved images** clears the local “already saved”
-  memory, so a pin can be saved again (for example to replace a thumbnail saved
-  before full-size support).
+  memory and shows a confirmation notice, so a pin can be saved again.
 
 ## What gets saved
 
@@ -58,16 +101,40 @@ whenever Karakeep rejects the key.
 - title: image `alt` text → site-provided title → link label → page title
 - fileName: slug of the title plus the real extension
 - sourceUrl and note: the page the image came from
-- **original first, then the next biggest**: the plugin swaps Pinterest's size
-  segment (`/236x/`, `/736x/`, …) for `/originals/`, then walks down the
-  standard buckets (`1200x` → `736x` → `474x`) and finally the copy the page is
-  displaying. A missing variant, a non-image response, or the server's size
-  limit (413) just moves to the next copy.
+- **original first, then the next biggest**:
+  - **Pinterest**: swaps the size segment (`/236x/`, `/736x/`, …) for
+    `/originals/`, then walks down `1200x` → `736x` → `474x` and the displayed
+    copy.
+  - **X / Twitter**: upgrades `pbs.twimg.com/media/...` to `name=orig`, then
+    walks down `4096x4096` → `large` → `medium` and the displayed copy. Multi-
+    photo tweets save all unsaved photos in one click (and keep quoted-tweet
+    photos separate).
+  A missing variant, a non-image response, or the server's size limit (413)
+  moves to the next copy.
 
-Duplicate protection is local (`karakeep.saved`, capped at 2000 entries) and
-keyed on the image path with the size segment stripped, so every rendered size
-of one image counts as the same image. The server only deduplicates link
-bookmarks, not assets.
+Duplicate protection is local (`karakeep.saved`, capped at 2000 entries, merged
+across open tabs) and keyed on the image path with the size segment stripped, so
+every rendered size of one image counts as the same image. The server only
+deduplicates link bookmarks, not assets.
+
+## Privacy & Security
+
+- **No telemetry or third-party servers:** requests go only to the matched
+  site's allowed image CDN (e.g., `https://*.pinimg.com/`) and the Karakeep
+  server URL you configure.
+- **Strict image URL allowlist:** every candidate image URL (including `srcset`
+  entries) must be `https://` and pass the active plugin's `isAllowedImageUrl`
+  check before `GM_xmlhttpRequest` is called.
+- **Credentials stay isolated:** the API key and extra headers are stored
+  exclusively in userscript manager storage (`GM_getValue` / `GM_setValue`,
+  never `localStorage`), never pre-filled into the DOM after closing settings,
+  and never sent with image downloads. All requests use `anonymous: true` (no
+  browser cookies).
+- **Why `@connect *`:** your Karakeep server hostname is configured at runtime.
+  Because `@connect *` is broad, `karakeep-image-saver.user.js` is published
+  unminified so you can audit every line before installing.
+- **Plaintext `http://` warning:** non-localhost `http://` servers trigger a
+  warning in the settings panel because API keys would travel unencrypted.
 
 ## Adding a site
 
@@ -81,9 +148,10 @@ bookmarks, not assets.
      label: "Example",
      description: "Show a save button when you hover an image.",
      pageMatches: ["https://*.example.com/*"],
-     pageIncludePatterns: [],       // optional extra @include regexes
+     pageIncludePatterns: [], // optional extra @include regexes
      imageHosts: ["https://img.example.com/*"],
      matchesHost: (hostname) => hostname.endsWith("example.com"),
+     isAllowedImageUrl: (url) => new URL(url).hostname === "img.example.com",
      isEligibleImage: (img) => img.currentSrc.includes("img.example.com"),
      getTitleCandidates: (img) => [img.alt, document.title],
      getSourcePageUrl: (img) => img.closest("a")?.href ?? location.href,
@@ -117,28 +185,26 @@ npm run verify       # lint + format:check + test + check
 
 | File | Responsibility |
 |---|---|
-| `index.js` | bootstrap, pointer tracking, save/select-list orchestration |
-| `config.js` | server, API key, default list |
-| `storage.js` | `GM_*` with `localStorage` fallback |
-| `saved.js` | local “already saved” memory |
+| `index.js` | bootstrap, hover/inline orchestration, batch saves, list selection |
+| `inline.js` | inline action-bar Shadow DOM buttons + `MutationObserver` sync |
+| `destination.js` | per-site destination mode (`karakeep` / `local`) and folder sanitizer |
+| `download.js` | local `GM_download` transport with candidate fallback |
+| `targeting.js` | pointer hit-testing, size threshold, URL allowlist gating |
+| `config.js` | server URL, API key, custom headers, per-site default lists |
+| `storage.js` | `GM_*` secret storage (fail-closed) and non-secret storage |
+| `saved.js` | local “already saved” memory (tab-safe merge, 2000 cap) |
 | `naming.js` | titles and file names (pure) |
-| `http.js` | transport, error mapping, `SaveError` |
-| `karakeep.js` | API calls (assets, bookmarks, lists) |
+| `http.js` | `GM_xmlhttpRequest` transport (fail-closed), `SaveError` |
+| `karakeep.js` | API calls (assets, bookmarks, lists, connection test) |
 | `save.js` | the save pipeline with the size fallback |
-| `ui.js` | button, settings panel, list menu |
-
-## Why `GM_xmlhttpRequest`
-
-Some sites restrict `connect-src` in their CSP, which blocks a plain `fetch()`
-from the page context from reaching your Karakeep server. `GM_xmlhttpRequest`
-runs in the manager's context and is outside that policy, so all requests use it
-(with a `fetch` fallback if the grant is missing).
-
-The script declares `@connect *` because your server's hostname is configured at
-runtime. It only ever contacts the image URL and the server URL you enter.
+| `ui.js` | closed Shadow DOM button, settings panel, list menu, toasts |
 
 ## Limitations
 
+- Requires **Violentmonkey** or **Tampermonkey** with `GM_getValue`,
+  `GM_setValue`, and `GM_xmlhttpRequest` grants enabled.
+- Self-signed TLS certificates are rejected by `GM_xmlhttpRequest`; use a
+  trusted CA (e.g., Let's Encrypt or a local root CA installed in your OS/browser).
 - Only `<img>` elements; CSS background images and video pins are ignored.
 - `data:` / `blob:` image sources are skipped.
 - One list at a time; the menu can't add the same image to several lists.
@@ -147,5 +213,7 @@ runtime. It only ever contacts the image URL and the server URL you enter.
   DOM.
 - The default list and the saved-image memory are per browser (userscript
   storage), not shared with the extension or other devices.
-- A site's default list is stored by plugin id; if you remove a plugin, its
-  entry stays in storage but is unused.
+
+## License
+
+AGPL-3.0-or-later (matching upstream Karakeep). See `LICENSE`.

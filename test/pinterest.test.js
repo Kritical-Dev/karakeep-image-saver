@@ -1,16 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { cleanTitle, pickTitle } from "../src/core/naming.js";
 import {
+  cleanPinterestTitle,
+  isPinimgUrl,
   normalizePinimgUrl,
   originalPinimgUrl,
   parseSrcset,
   pinimgImageCandidates,
   pinimgSizeRank,
   pinimgUrlWithSize,
+  pinterest,
 } from "../src/plugins/pinterest.js";
 
 const size = (value) => `https://i.pinimg.com/${value}/ab/cd/hash.jpg`;
+
+test("isPinimgUrl allows only https pinimg.com hosts without userinfo", () => {
+  assert.equal(isPinimgUrl(size("736x")), true);
+  assert.equal(isPinimgUrl("https://pinimg.com/a/b.jpg"), true);
+  assert.equal(isPinimgUrl("http://i.pinimg.com/736x/a/b.jpg"), false);
+  assert.equal(isPinimgUrl("https://127.0.0.1?.pinimg.com/"), false);
+  assert.equal(isPinimgUrl("https://evil.com#.pinimg.com/"), false);
+  assert.equal(isPinimgUrl("https://user:pass@i.pinimg.com/a/b.jpg"), false);
+  assert.equal(isPinimgUrl("https://notpinimg.com/a/b.jpg"), false);
+  assert.equal(isPinimgUrl("http://169.254.169.254/latest/meta-data/"), false);
+});
 
 test("normalizePinimgUrl ignores the size segment", () => {
   assert.equal(normalizePinimgUrl(size("736x")), "ab/cd/hash.jpg");
@@ -59,7 +74,7 @@ test("parseSrcset understands width and density descriptors", () => {
   assert.deepEqual(parseSrcset(undefined), []);
 });
 
-test("pinimgImageCandidates walks down from the displayed size", () => {
+test("pinimgImageCandidates walks down from the displayed size and rejects non-pinimg URLs", () => {
   assert.deepEqual(pinimgImageCandidates(size("236x"), null), [
     size("originals"),
     size("1200x"),
@@ -76,13 +91,23 @@ test("pinimgImageCandidates walks down from the displayed size", () => {
     size("originals"),
   ]);
   assert.deepEqual(pinimgImageCandidates("", null), []);
-  assert.deepEqual(pinimgImageCandidates("https://example.com/a.jpg", null), [
-    "https://example.com/a.jpg",
+  assert.deepEqual(pinimgImageCandidates("https://i.pinimg.com/a.jpg", null), [
+    "https://i.pinimg.com/a.jpg",
   ]);
+  assert.deepEqual(
+    pinimgImageCandidates("https://example.com/a.jpg", null),
+    [],
+  );
 });
 
-test("pinimgImageCandidates merges srcset without duplicates", () => {
-  const srcset = `${size("474x")} 474w, ${size("1200x")} 1200w`;
+test("pinimgImageCandidates merges srcset without duplicates and strips non-pinimg URLs", () => {
+  const srcset = [
+    `${size("474x")} 474w`,
+    `${size("1200x")} 1200w`,
+    "http://127.0.0.1:8080/secret.png 9999w",
+    "https://169.254.169.254?.pinimg.com/ 9999w",
+  ].join(", ");
+
   assert.deepEqual(pinimgImageCandidates(size("236x"), srcset), [
     size("originals"),
     size("1200x"),
@@ -90,4 +115,37 @@ test("pinimgImageCandidates merges srcset without duplicates", () => {
     size("474x"),
     size("236x"),
   ]);
+});
+
+test("pinterest plugin strips Pinterest-specific title boilerplate and noise", () => {
+  assert.equal(
+    cleanTitle("This may contain: a red barn", cleanPinterestTitle),
+    "a red barn",
+  );
+  assert.equal(
+    cleanTitle("This may contain an image of: a red barn", cleanPinterestTitle),
+    "a red barn",
+  );
+  assert.equal(
+    cleanTitle("This contains an image of: a red barn", cleanPinterestTitle),
+    "a red barn",
+  );
+  assert.equal(cleanTitle("This pin may contain: x", cleanPinterestTitle), "x");
+  assert.equal(
+    cleanTitle("This may contain a red barn", cleanPinterestTitle),
+    "a red barn",
+  );
+  assert.equal(
+    cleanTitle("Cozy Cabin | Pinterest", cleanPinterestTitle),
+    "Cozy Cabin",
+  );
+  assert.equal(cleanTitle("This may contain:", cleanPinterestTitle), "");
+  assert.equal(
+    pickTitle(
+      ["Pin", "Pinterest", "Cozy Cabin | Pinterest"],
+      "Pinterest",
+      pinterest,
+    ),
+    "Cozy Cabin",
+  );
 });

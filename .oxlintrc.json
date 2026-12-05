@@ -4,7 +4,8 @@
     "GM_getValue": "readonly",
     "GM_setValue": "readonly",
     "GM_registerMenuCommand": "readonly",
-    "GM_xmlhttpRequest": "readonly"
+    "GM_xmlhttpRequest": "readonly",
+    "GM_download": "readonly"
   },
   "ignorePatterns": ["karakeep-image-saver.user.js", "node_modules", "archive"]
 }

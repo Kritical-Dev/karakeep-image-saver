@@ -3,10 +3,32 @@
  * biggest available copy.
  */
 
-const PINIMG_URL = /^https:\/\/[^/]*\.pinimg\.com\//;
 const PIN_CONTAINER =
   '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item]';
 const PIN_LINK = 'a[href*="/pin/"]';
+
+// Matches pinterest.<tld> / <sub.>.pinterest.<tld> without matching spoofed
+// suffixes such as `pinterest.com.evil.com`.
+const PINTEREST_HOST =
+  /(^|\.)pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i;
+
+/**
+ * Only allow HTTPS URLs on `pinimg.com` (and its subdomains) with no userinfo.
+ * Prevents a hostile `src` or `srcset` from steering `GM_xmlhttpRequest` to
+ * arbitrary or private hosts.
+ */
+export function isPinimgUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:") return false;
+    if (url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    return host === "pinimg.com" || host.endsWith(".pinimg.com");
+  } catch {
+    return false;
+  }
+}
 
 // Pinterest encodes the stored size in the first path segment.
 const PINIMG_SIZE_SEGMENT = /^(?:\d+x\d*|originals)(?:_[A-Za-z0-9]+)?$/i;
@@ -17,6 +39,14 @@ const PINIMG_UPGRADE_SIZES = ["1200x", "736x", "474x"];
 
 function textOf(element) {
   return element?.textContent?.trim() || undefined;
+}
+
+/** Strip Pinterest-specific UI prefixes/suffixes from alt text and page titles. */
+export function cleanPinterestTitle(raw) {
+  if (!raw) return "";
+  return String(raw)
+    .replace(/\s*\|\s*pinterest\s*$/i, "")
+    .replace(/^this (?:pin )?(?:may )?contains?(?: an image of)?\s*:?\s*/i, "");
 }
 
 /**
@@ -105,13 +135,13 @@ export function parseSrcset(srcset) {
  * guaranteed to exist).
  */
 export function pinimgImageCandidates(imageUrl, srcset) {
-  if (!imageUrl) return [];
+  if (!isPinimgUrl(imageUrl)) return [];
 
   const currentRank = pinimgSizeRank(imageUrl) ?? 0;
   const entries = [];
   const seen = new Set();
   const add = (url, rank) => {
-    if (!url || seen.has(url)) return;
+    if (!isPinimgUrl(url) || seen.has(url)) return;
     seen.add(url);
     entries.push({ url, rank: rank ?? 0 });
   };
@@ -125,8 +155,9 @@ export function pinimgImageCandidates(imageUrl, srcset) {
   }
 
   for (const candidate of parseSrcset(srcset)) {
+    if (!isPinimgUrl(candidate.url)) continue;
     const rank = pinimgSizeRank(candidate.url);
-    add(candidate.url, rank ?? candidate.width ?? 0);
+    add(candidate.url, rank ?? candidate.width ?? candidate.density ?? 0);
   }
 
   add(imageUrl, currentRank);
@@ -154,11 +185,15 @@ export const pinterest = {
   imageHosts: ["https://*.pinimg.com/*"],
 
   matchesHost(hostname) {
-    return /(^|\.)pinterest\.[a-z.]+$/i.test(hostname);
+    return PINTEREST_HOST.test(hostname);
+  },
+
+  isAllowedImageUrl(imageUrl) {
+    return isPinimgUrl(imageUrl);
   },
 
   isEligibleImage(img) {
-    return PINIMG_URL.test(img.currentSrc || img.src || "");
+    return isPinimgUrl(img.currentSrc || img.src || "");
   },
 
   getTitleCandidates(img) {
@@ -184,7 +219,8 @@ export const pinterest = {
   },
 
   getSourcePageUrl(img) {
-    const link = img.closest(PIN_LINK);
+    const container = img.closest(PIN_CONTAINER);
+    const link = img.closest(PIN_LINK) || container?.querySelector(PIN_LINK);
     if (link instanceof HTMLAnchorElement && link.href) return link.href;
     return location.href;
   },
@@ -198,5 +234,11 @@ export const pinterest = {
 
   getImageKey(imageUrl) {
     return normalizePinimgUrl(imageUrl);
+  },
+
+  noiseTitles: ["pin", "pinterest"],
+
+  cleanTitle(raw) {
+    return cleanPinterestTitle(raw);
   },
 };

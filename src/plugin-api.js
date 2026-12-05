@@ -13,11 +13,34 @@
  * @property {RegExp[]} [pageIncludePatterns] Extra `@include` regexes (country domains).
  * @property {string[]} imageHosts           Where image bytes come from (docs).
  * @property {(hostname: string) => boolean} matchesHost  Runtime page check.
+ * @property {(imageUrl: string) => boolean} isAllowedImageUrl  Runtime media URL allowlist.
+ * @property {(url: string) => boolean} [isAllowedMetadataUrl]  Optional metadata lookup allowlist.
  * @property {(img: HTMLImageElement) => boolean} isEligibleImage
  * @property {(img: HTMLImageElement) => (string | null | undefined)[]} getTitleCandidates
  * @property {(img: HTMLImageElement) => string} getSourcePageUrl
  * @property {(imageUrl: string) => string} getImageKey
  * @property {(img: HTMLImageElement) => string[]} [getImageCandidates]
+ * @property {(title: string) => string} [cleanTitle]       Strip site-specific title noise.
+ * @property {string[]} [noiseTitles]                       Extra low-value titles to ignore.
+ * @property {() => void} [onDocumentStart]                 Optional early hook run at document-start.
+ * @property {(root: Document | Element, options?: { allowVideos?: boolean }) => InlineTarget[]} [findInlineTargets]
+ *   Optional inline mode (e.g. X's tweet action bar). When defined, the core
+ *   injects a Save button into each target container instead of using a hover
+ *   overlay.
+ *
+ * @typedef {Object} InlineMediaItem
+ * @property {"image" | "video"} type
+ * @property {string} key
+ * @property {string[]} candidates
+ * @property {(fetchJson: (url: string) => Promise<unknown>) => Promise<string[]>} [resolveCandidates]
+ * @property {string} title
+ * @property {string} sourceUrl
+ *
+ * @typedef {Object} InlineTarget
+ * @property {Element} container               Action bar / host element to append the button into.
+ * @property {() => HTMLImageElement[]} [getImages]
+ * @property {(options?: { allowVideos?: boolean }) => InlineMediaItem[]} [getMediaItems]
+ * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).
  */
 
 /** Fields the build and the runtime require on every plugin. */
@@ -25,6 +48,7 @@ export const REQUIRED_PLUGIN_FIELDS = [
   "id",
   "label",
   "matchesHost",
+  "isAllowedImageUrl",
   "isEligibleImage",
   "getTitleCandidates",
   "getSourcePageUrl",

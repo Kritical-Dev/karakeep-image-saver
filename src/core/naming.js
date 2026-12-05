@@ -1,5 +1,7 @@
 /**
- * Bookmark titles and file names. Pure functions, no DOM.
+ * Bookmark titles and file names. Pure, site-agnostic functions; plugins can
+ * supply optional `cleanTitle` and `noiseTitles` hooks for site-specific UI
+ * boilerplate.
  */
 
 export const MAX_TITLE_LENGTH = 200;
@@ -11,29 +13,29 @@ const NOISE_TITLES = new Set([
   "photos",
   "picture",
   "pictures",
-  "pin",
-  "pinterest",
   "saved",
   "untitled",
 ]);
 
-const IMAGE_EXTENSIONS = {
+const MEDIA_EXTENSIONS = {
   "image/jpeg": ".jpg",
   "image/png": ".png",
   "image/gif": ".gif",
   "image/webp": ".webp",
+  "video/mp4": ".mp4",
 };
 
-/** Strip site UI noise from a raw title candidate and collapse whitespace. */
-export function cleanTitle(raw) {
+/** Collapse whitespace and strip generic image prefixes, plus optional plugin cleanup. */
+export function cleanTitle(raw, pluginClean) {
   if (!raw) return "";
 
   let title = String(raw).replace(/\s+/g, " ").trim();
-  title = title.replace(/\s*\|\s*pinterest\s*$/i, "");
-  title = title.replace(
-    /^(?:this (?:pin )?(?:may )?contains?(?: an image of)?|image of|photo of|picture of)\s*:?\s*/i,
-    "",
-  );
+  if (typeof pluginClean === "function") {
+    title = String(pluginClean(title) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  title = title.replace(/^(?:image of|photo of|picture of)\s*:?\s*/i, "");
 
   return title.slice(0, MAX_TITLE_LENGTH).trim();
 }
@@ -42,14 +44,25 @@ export function cleanTitle(raw) {
  * First meaningful candidate, or a timestamped fallback so automatically saved
  * images stay distinguishable.
  */
-export function pickTitle(candidates, fallbackPrefix, now) {
+export function pickTitle(candidates, fallbackPrefix, optionsOrNow) {
+  const options =
+    optionsOrNow instanceof Date ? { now: optionsOrNow } : (optionsOrNow ?? {});
+  const extraNoise = Array.isArray(options.noiseTitles)
+    ? new Set(options.noiseTitles.map((entry) => String(entry).toLowerCase()))
+    : null;
+
   for (const candidate of candidates) {
-    const title = cleanTitle(candidate);
-    if (title.length >= 3 && !NOISE_TITLES.has(title.toLowerCase())) {
+    const title = cleanTitle(candidate, options.cleanTitle);
+    const lower = title.toLowerCase();
+    if (
+      title.length >= 3 &&
+      !NOISE_TITLES.has(lower) &&
+      !extraNoise?.has(lower)
+    ) {
       return title;
     }
   }
-  return `${fallbackPrefix} image ${formatTimestamp(now || new Date())}`;
+  return `${fallbackPrefix} image ${formatTimestamp(options.now || new Date())}`;
 }
 
 export function slugify(title, maxLength) {
@@ -65,11 +78,40 @@ export function slugify(title, maxLength) {
 }
 
 export function extensionForContentType(contentType) {
-  return IMAGE_EXTENSIONS[contentType] || ".jpg";
+  return MEDIA_EXTENSIONS[contentType] || ".jpg";
 }
 
-export function buildFileName(title, contentType) {
-  return `${slugify(title) || "image"}${extensionForContentType(contentType)}`;
+/**
+ * Append `(1/N)`, `(2/N)`, ... when multiple items in one batch share the same
+ * caption so their titles and filenames stay distinct.
+ */
+export function disambiguateTitles(titles) {
+  if (titles.length <= 1) return titles;
+
+  const counts = new Map();
+  for (const title of titles) {
+    counts.set(title, (counts.get(title) || 0) + 1);
+  }
+  const seen = new Map();
+  return titles.map((title) => {
+    const total = counts.get(title) || 1;
+    if (total <= 1) return title;
+    const index = (seen.get(title) || 0) + 1;
+    seen.set(title, index);
+    return `${title} (${index}/${total})`;
+  });
+}
+
+export function buildFileName(title, contentType, fallbackBase = "image") {
+  const raw = String(title ?? "");
+  // Preserve trailing batch indices like "(1/3)" before slugify's 80-char
+  // slice so long multi-photo captions never collapse to identical filenames.
+  const indexMatch = /\s*\((\d+)\/(\d+)\)\s*$/.exec(raw);
+  const suffix = indexMatch ? `-${indexMatch[1]}-of-${indexMatch[2]}` : "";
+  const baseTitle = indexMatch ? raw.slice(0, indexMatch.index) : raw;
+  const maxBase = Math.max(1, 80 - suffix.length);
+  const baseSlug = slugify(baseTitle, maxBase) || fallbackBase;
+  return `${baseSlug}${suffix}${extensionForContentType(contentType)}`;
 }
 
 export function formatTimestamp(date) {

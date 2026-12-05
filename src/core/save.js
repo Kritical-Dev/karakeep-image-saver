@@ -15,6 +15,7 @@ import { markSaved } from "./saved.js";
 
 export const ERROR_MESSAGES = {
   auth: "Sign in to Karakeep — click to open settings",
+  grant_missing: "Enable GM_xmlhttpRequest in your userscript manager",
   unsupported: "Couldn't save this image — click to retry",
   too_large: "Image is too large for Karakeep",
   rate_limited: "Too many saves — try again in a minute",
@@ -26,6 +27,9 @@ export function describeListError(error) {
   if (error instanceof SaveError) {
     if (error.code === "auth") {
       return "Saved, but the key can't edit lists";
+    }
+    if (error.status === 404) {
+      return "Saved, but that list no longer exists";
     }
     if (error.detail) {
       return `Saved, but not added to the list: ${error.detail}`;
@@ -61,7 +65,11 @@ async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
       await addBookmarkToList(listId, bookmark.id);
     } catch (error) {
       console.warn("[karakeep] saved, but couldn't add to the list", error);
-      return { bookmarkId: bookmark.id, warning: describeListError(error) };
+      return {
+        bookmarkId: bookmark.id,
+        listNotFound: error instanceof SaveError && error.status === 404,
+        warning: describeListError(error),
+      };
     }
   }
 

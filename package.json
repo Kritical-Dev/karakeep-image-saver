@@ -1,9 +1,15 @@
 {
   "name": "karakeep-image-saver",
-  "version": "0.2.1",
+  "version": "0.6.0",
+  "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "description": "Userscript that saves images from supported sites to Karakeep with one click.",
+  "description": "Userscript that saves images and videos from supported sites to Karakeep or local folders with one click.",
+  "homepage": "https://github.com/Kritical-Dev/karakeep-image-saver",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kritical-Dev/karakeep-image-saver.git"
+  },
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",

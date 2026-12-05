@@ -1,42 +1,32 @@
 /**
  * Transport and error mapping.
  *
- * `GM_xmlhttpRequest` is used when available: sites like Pinterest restrict
- * `connect-src` in their CSP, which blocks a plain `fetch()` from the page
- * context. The manager's request runs outside that policy.
+ * All requests go through `GM_xmlhttpRequest`: sites like Pinterest restrict
+ * `connect-src` in their CSP, and falling back to page `fetch()` would expose
+ * API keys to page-scoped transport and fail CORS preflight on custom headers.
  */
 
 export const FETCH_TIMEOUT_MS = 30_000;
 
 export class SaveError extends Error {
-  constructor(code, message, detail, retryable) {
+  constructor(code, message, detail, retryable, status) {
     super(message);
     this.name = "SaveError";
     this.code = code;
     this.detail = detail || "";
     // Set when trying a smaller copy of the image could succeed.
     this.retryable = retryable === true;
+    this.status = status;
   }
-}
-
-export function timeoutSignal(ms) {
-  if (
-    typeof AbortSignal !== "undefined" &&
-    typeof AbortSignal.timeout === "function"
-  ) {
-    return AbortSignal.timeout(ms);
-  }
-  const controller = new AbortController();
-  setTimeout(() => controller.abort(), ms);
-  return controller.signal;
 }
 
 export function headerValue(rawHeaders, name) {
   if (!rawHeaders) return "";
+  const target = name.toLowerCase();
   for (const line of String(rawHeaders).split(/\r?\n/)) {
     const separator = line.indexOf(":");
     if (separator === -1) continue;
-    if (line.slice(0, separator).trim().toLowerCase() === name) {
+    if (line.slice(0, separator).trim().toLowerCase() === target) {
       return line.slice(separator + 1).trim();
     }
   }
@@ -60,13 +50,37 @@ export function parseErrorText(text) {
 }
 
 export function httpError(status, detail) {
+  if (status === 0) {
+    return new SaveError(
+      "network",
+      "Couldn't reach Karakeep",
+      detail,
+      false,
+      0,
+    );
+  }
   if (status === 401) {
-    return new SaveError("auth", "Sign in to Karakeep", detail);
+    return new SaveError("auth", "Sign in to Karakeep", detail, false, 401);
   }
   if (status === 403) {
     return /scope/i.test(detail)
-      ? new SaveError("auth", "API key is missing a scope", detail)
-      : new SaveError("other", "Karakeep refused the request", detail);
+      ? new SaveError("auth", "API key is missing a scope", detail, false, 403)
+      : new SaveError(
+          "other",
+          "Karakeep refused the request",
+          detail,
+          false,
+          403,
+        );
+  }
+  if (status === 404) {
+    return new SaveError(
+      "not_found",
+      "Karakeep endpoint or item was not found",
+      detail,
+      false,
+      404,
+    );
   }
   if (status === 413) {
     return new SaveError(
@@ -74,20 +88,30 @@ export function httpError(status, detail) {
       "Image is too large for Karakeep",
       detail,
       true,
+      413,
     );
   }
   if (status === 429) {
-    return new SaveError("rate_limited", "Too many saves", detail);
+    return new SaveError("rate_limited", "Too many saves", detail, false, 429);
   }
   if (status === 400) {
+    // Non-retryable by default: only image asset uploads opt in to trying a
+    // smaller variant, so bookmark validation errors never upload duplicates.
     return new SaveError(
       "unsupported",
-      "Karakeep rejected the image",
+      "Karakeep rejected the request",
       detail,
-      true,
+      false,
+      400,
     );
   }
-  return new SaveError("other", "Karakeep request failed", detail);
+  return new SaveError(
+    "other",
+    "Karakeep request failed",
+    detail,
+    false,
+    status,
+  );
 }
 
 export function hasGmRequest() {
@@ -122,25 +146,15 @@ export function gmRequest(options) {
 }
 
 export async function apiRequest(options) {
-  if (hasGmRequest()) {
-    const response = await gmRequest(options);
-    return { status: response.status, text: response.responseText || "" };
+  if (!hasGmRequest()) {
+    throw new SaveError(
+      "grant_missing",
+      "This userscript manager isn't providing GM_xmlhttpRequest. Enable the grant and reload.",
+    );
   }
 
-  let response;
-  try {
-    response = await fetch(options.url, {
-      method: options.method,
-      headers: options.headers,
-      body: options.data,
-      credentials: "omit",
-      signal: timeoutSignal(FETCH_TIMEOUT_MS),
-    });
-  } catch (error) {
-    console.warn("[karakeep] request failed", error);
-    throw new SaveError("network", "Couldn't reach Karakeep");
-  }
-  return { status: response.status, text: await response.text() };
+  const response = await gmRequest(options);
+  return { status: response.status, text: response.responseText || "" };
 }
 
 export async function apiJson(options) {

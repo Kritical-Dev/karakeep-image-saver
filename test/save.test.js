@@ -89,14 +89,18 @@ test("a list warning still counts as a successful save", async () => {
   assert.match(result.warning, /not added to the list/);
 });
 
-test("describeListError explains auth and detail cases", () => {
+test("describeListError explains auth, 404, and detail cases", () => {
   assert.equal(
     describeListError(new SaveError("auth", "nope")),
     "Saved, but the key can't edit lists",
   );
   assert.equal(
-    describeListError(new SaveError("other", "failed", "404 Not Found")),
-    "Saved, but not added to the list: 404 Not Found",
+    describeListError(new SaveError("not_found", "missing", "", false, 404)),
+    "Saved, but that list no longer exists",
+  );
+  assert.equal(
+    describeListError(new SaveError("other", "failed", "500 Server Error")),
+    "Saved, but not added to the list: 500 Server Error",
   );
   assert.equal(
     describeListError(new Error("boom")),

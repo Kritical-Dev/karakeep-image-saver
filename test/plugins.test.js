@@ -27,10 +27,19 @@ test("@match patterns are unique across plugins", () => {
   }
 });
 
-test("plugins are selected by hostname", () => {
+test("plugins are selected by hostname and reject spoofed suffixes", () => {
   assert.equal(getPluginForHost("www.pinterest.com")?.id, "pinterest");
   assert.equal(getPluginForHost("pinterest.de")?.id, "pinterest");
   assert.equal(getPluginForHost("uk.pinterest.com")?.id, "pinterest");
+  assert.equal(getPluginForHost("www.pinterest.co.uk")?.id, "pinterest");
+  assert.equal(getPluginForHost("www.pinterest.com.au")?.id, "pinterest");
+  assert.equal(getPluginForHost("x.com")?.id, "x");
+  assert.equal(getPluginForHost("www.x.com")?.id, "x");
+  assert.equal(getPluginForHost("twitter.com")?.id, "x");
+  assert.equal(getPluginForHost("mobile.twitter.com")?.id, "x");
   assert.equal(getPluginForHost("example.com"), undefined);
   assert.equal(getPluginForHost("notpinterest.com"), undefined);
+  assert.equal(getPluginForHost("pinterest.com.evil.com"), undefined);
+  assert.equal(getPluginForHost("x.com.evil.com"), undefined);
+  assert.equal(getPluginForHost("notx.com"), undefined);
 });

@@ -1,0 +1,345 @@
+/**
+ * Inline action-bar button controller for plugins that inject a Save button
+ * directly into a site's native UI (such as X's tweet action bar and photo
+ * lightbox, replacing TwitterMediaHarvest's download button placement).
+ */
+
+import { isSaved, isSavedForMode } from "./saved.js";
+import { TITLES, createIcon } from "./ui.js";
+
+export const INLINE_ATTR = "data-karakeep-inline";
+
+const SCAN_DEBOUNCE_MS = 150;
+
+const INLINE_STYLES = `
+  :host {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .ks-inline-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 34.75px;
+    height: 34.75px;
+    padding: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--ks-inline-color, rgb(113, 118, 123));
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease;
+    font: inherit;
+  }
+  .ks-inline-btn:hover,
+  .ks-inline-btn:focus-visible {
+    background: rgba(29, 155, 240, 0.1);
+    color: #1d9bf0;
+    outline: none;
+  }
+  .ks-inline-btn[data-state="saving"] {
+    color: #1d9bf0;
+    cursor: progress;
+  }
+  .ks-inline-btn[data-state="saved"] {
+    color: #00ba7c;
+  }
+  .ks-inline-btn[data-state="saved"]:hover,
+  .ks-inline-btn[data-state="saved"]:focus-visible {
+    background: rgba(0, 186, 124, 0.1);
+    color: #00ba7c;
+  }
+  .ks-inline-btn[data-state="error"] {
+    color: #f4212e;
+  }
+  .ks-inline-btn[data-state="error"]:hover,
+  .ks-inline-btn[data-state="error"]:focus-visible {
+    background: rgba(244, 33, 46, 0.1);
+    color: #f4212e;
+  }
+  .ks-inline-btn svg {
+    width: 18.75px;
+    height: 18.75px;
+  }
+  .ks-inline-btn .spin {
+    animation: ks-inline-spin 800ms linear infinite;
+  }
+  @keyframes ks-inline-spin {
+    to { transform: rotate(360deg); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ks-inline-btn { transition: none; }
+    .ks-inline-btn .spin { animation-duration: 2s; }
+  }
+`;
+
+export function createInlineButton({ color, onActivate, onContextMenu }) {
+  const host = document.createElement("div");
+  host.setAttribute(INLINE_ATTR, "");
+  host.style.cssText =
+    "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:2px;";
+  if (color) {
+    host.style.setProperty("--ks-inline-color", color);
+  }
+
+  const shadow = host.attachShadow({ mode: "closed" });
+
+  const style = document.createElement("style");
+  style.textContent = INLINE_STYLES;
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ks-inline-btn";
+  button.dataset.state = "idle";
+  button.replaceChildren(createIcon("idle"));
+  button.title = TITLES.idle;
+  button.setAttribute("aria-label", TITLES.idle);
+
+  // Swallow pointer/click events so clicking the Karakeep action inside a
+  // tweet card doesn't trigger X's card navigation.
+  for (const eventName of ["pointerdown", "mousedown", "mouseup"]) {
+    button.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onActivate();
+  });
+  button.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onContextMenu(event.clientX, event.clientY);
+  });
+
+  shadow.append(style, button);
+
+  let state = "idle";
+
+  return {
+    host,
+    getState: () => state,
+    setColor(nextColor) {
+      if (nextColor) {
+        host.style.setProperty("--ks-inline-color", nextColor);
+      }
+    },
+    setState(nextState, message) {
+      state = nextState;
+      button.dataset.state = nextState;
+      button.replaceChildren(createIcon(nextState));
+      const label = message || TITLES[nextState];
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    },
+  };
+}
+
+/**
+ * Determine whether every current media item in a target has already been saved
+ * to its effective destination (`"local"` for videos or local-mode sites,
+ * `"karakeep"` for Karakeep-mode images).
+ */
+export function areTargetItemsSaved(
+  items,
+  mode = "karakeep",
+  checkSaved = isSavedForMode,
+) {
+  if (!items || items.length === 0) return false;
+  return items.every((item) => {
+    if (!item?.key) return false;
+    const itemMode =
+      mode === "local" || item.type === "video" ? "local" : "karakeep";
+    return checkSaved(item.key, itemMode);
+  });
+}
+
+/**
+ * Determine whether every current image in a target has already been saved.
+ */
+export function areTargetImagesSaved(images, plugin, checkSaved = isSaved) {
+  if (!images || images.length === 0) return false;
+  return images.every((img) => {
+    const url = img.currentSrc || img.src || "";
+    return Boolean(url) && checkSaved(plugin.getImageKey(url));
+  });
+}
+
+export class InlineManager {
+  constructor({ plugin, getOptions, onActivate, onContextMenu }) {
+    this.plugin = plugin;
+    this.getOptions = getOptions || (() => ({}));
+    this.onActivate = onActivate;
+    this.onContextMenu = onContextMenu;
+    this.mountedByContainer = new WeakMap();
+    this.entries = new Set();
+    this.observer = null;
+    this.scanTimer = undefined;
+    this.onScroll = () => this.scheduleScan();
+    this.onPopState = () => this.scheduleScan();
+  }
+
+  start() {
+    this.scan();
+
+    if (typeof MutationObserver === "function" && document.body) {
+      this.observer = new MutationObserver(() => this.scheduleScan());
+      this.observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["src"],
+      });
+    }
+    window.addEventListener("scroll", this.onScroll, { passive: true });
+    window.addEventListener("popstate", this.onPopState);
+  }
+
+  destroy() {
+    if (this.scanTimer !== undefined) {
+      window.clearTimeout(this.scanTimer);
+      this.scanTimer = undefined;
+    }
+    this.observer?.disconnect();
+    this.observer = null;
+    window.removeEventListener("scroll", this.onScroll);
+    window.removeEventListener("popstate", this.onPopState);
+    for (const entry of this.entries) {
+      entry.control.host.remove();
+      this.mountedByContainer.delete(entry.target.container);
+    }
+    this.entries.clear();
+  }
+
+  scheduleScan() {
+    if (this.scanTimer !== undefined) return;
+    this.scanTimer = window.setTimeout(() => {
+      this.scanTimer = undefined;
+      this.scan();
+    }, SCAN_DEBOUNCE_MS);
+  }
+
+  getTargetItems(target) {
+    const options = this.getOptions();
+    if (typeof target.getMediaItems === "function") {
+      return target.getMediaItems(options);
+    }
+    return (target.getImages?.() ?? []).map((img) => {
+      const url = img.currentSrc || img.src || "";
+      return {
+        type: "image",
+        img,
+        key: url ? this.plugin.getImageKey(url) : "",
+      };
+    });
+  }
+
+  scan() {
+    this.pruneDisconnected();
+
+    const options = this.getOptions();
+    const targets = this.plugin.findInlineTargets(document, options);
+    const activeContainers = new Set();
+
+    for (const target of targets) {
+      activeContainers.add(target.container);
+      try {
+        const existing = this.mountedByContainer.get(target.container);
+        if (existing && existing.control.host.isConnected) {
+          existing.target = target;
+          if (target.color) existing.control.setColor(target.color);
+          this.syncEntry(existing);
+          continue;
+        }
+
+        const entry = { target, control: null, busy: false };
+        const control = createInlineButton({
+          color: target.color,
+          onActivate: () => this.onActivate(entry),
+          onContextMenu: (x, y) => this.onContextMenu(entry, x, y),
+        });
+        entry.control = control;
+
+        target.container.append(control.host);
+        this.mountedByContainer.set(target.container, entry);
+        this.entries.add(entry);
+        this.syncEntry(entry);
+      } catch (error) {
+        console.warn("[karakeep] failed to mount inline button", error);
+      }
+    }
+
+    // Remove buttons for containers that no longer have eligible media (e.g.
+    // video-only tweets after switching from Local mode to Karakeep mode).
+    for (const entry of this.entries) {
+      if (entry.busy) continue;
+      if (!activeContainers.has(entry.target.container)) {
+        entry.control.host.remove();
+        this.mountedByContainer.delete(entry.target.container);
+        this.entries.delete(entry);
+      }
+    }
+  }
+
+  syncEntry(entry) {
+    if (entry.busy) return;
+    const state = entry.control.getState();
+    if (state === "error") return;
+
+    const options = this.getOptions();
+    const items = this.getTargetItems(entry.target);
+    const allVideos =
+      items.length > 0 && items.every((item) => item.type === "video");
+    const goesLocal = options.mode === "local" || allVideos;
+    const destLabel = goesLocal
+      ? options.localFolder
+        ? `Downloads/${options.localFolder}`
+        : "Downloads"
+      : "Karakeep";
+    const menuHint =
+      options.mode === "local"
+        ? "right-click for options"
+        : "right-click for list";
+
+    if (areTargetItemsSaved(items, options.mode || "karakeep")) {
+      const count = items.length;
+      const label =
+        count > 1
+          ? `All ${count} items already saved (${menuHint})`
+          : `Already saved (${menuHint})`;
+      entry.control.setState("saved", label);
+    } else {
+      const count = items.length;
+      const hasVideo = items.some((item) => item.type === "video");
+      const noun = count > 1 ? `${count} items` : hasVideo ? "video" : "image";
+      const label =
+        count > 1 || goesLocal
+          ? `Save ${noun} to ${destLabel} (${menuHint})`
+          : TITLES.idle;
+      entry.control.setState("idle", label);
+    }
+  }
+
+  syncAll({ resetErrors = false } = {}) {
+    this.pruneDisconnected();
+    for (const entry of this.entries) {
+      if (resetErrors && entry.control.getState() === "error") {
+        entry.control.setState("idle");
+      }
+      this.syncEntry(entry);
+    }
+  }
+
+  pruneDisconnected() {
+    for (const entry of this.entries) {
+      if (!entry.control.host.isConnected) {
+        this.entries.delete(entry);
+      }
+    }
+  }
+}

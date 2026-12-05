@@ -1,69 +1,31 @@
 /**
- * Bootstrap: pick the plugin for this host and wire the pointer/overlay
- * behaviour. Everything site-specific lives in `src/plugins/`.
+ * Bootstrap: pick the plugin for this host and wire either the hover overlay
+ * (e.g. Pinterest) or inline action-bar buttons (e.g. X), supporting both
+ * Karakeep server uploads and direct local folder downloads via `GM_download`.
  */
 
 import { getPluginForHost } from "../plugins/index.js";
 import { getConfig, getDefaultList, setDefaultList } from "./config.js";
+import { getDestination } from "./destination.js";
+import { hasGmDownload, performLocalSave } from "./download.js";
+import { SaveError, apiJson, hasGmRequest } from "./http.js";
+import { InlineManager } from "./inline.js";
 import { addBookmarkToList } from "./karakeep.js";
-import { pickTitle } from "./naming.js";
+import { disambiguateTitles, pickTitle } from "./naming.js";
 import { ERROR_MESSAGES, describeListError, performSave } from "./save.js";
-import { getSavedEntry, isSaved, resetSaved } from "./saved.js";
+import { getKarakeepBookmarkId, isSavedForMode, resetSaved } from "./saved.js";
 import { hasGmStorage } from "./storage.js";
+import {
+  buildImageCandidates,
+  findImageAt,
+  isHttpsUrl,
+  isLargeEnough,
+} from "./targeting.js";
 import { Overlay } from "./ui.js";
 
-const MIN_IMAGE_SIZE = 120;
 const POINTER_THROTTLE_MS = 80;
 const HIDE_DELAY_MS = 250;
 const SAVED_FLASH_MS = 1600;
-
-/**
- * Find the image under the pointer. Hover overlays often sit above the `<img>`,
- * so this also looks inside the nearest interactive wrapper.
- */
-function findImageAt(x, y, ownHost) {
-  const elements = document.elementsFromPoint(x, y);
-
-  for (const element of elements) {
-    if (element === ownHost) continue;
-    if (element instanceof HTMLImageElement) return element;
-  }
-
-  for (const element of elements.slice(0, 8)) {
-    if (!(element instanceof Element) || element === ownHost) continue;
-    const scope = element.closest("a, picture, figure, [role='link']");
-    if (!scope) continue;
-    for (const img of scope.querySelectorAll("img")) {
-      if (containsPoint(img, x, y)) return img;
-    }
-  }
-
-  return null;
-}
-
-function containsPoint(element, x, y) {
-  const rect = element.getBoundingClientRect();
-  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-}
-
-/** Copies to try, best first. The plugin knows which variants exist. */
-function buildImageCandidates(img, plugin) {
-  const current = img.currentSrc || img.src;
-  const candidates = plugin.getImageCandidates?.(img) ?? [];
-  if (current && !candidates.includes(current)) candidates.push(current);
-  return candidates;
-}
-
-/**
- * Judge size by the larger of the rendered box and the image's intrinsic size,
- * so a large file shown as a thumbnail still counts. Both axes have to be
- * substantial, which filters out avatars, icons and thin banners.
- */
-function isLargeEnough(img, rect) {
-  const width = Math.max(rect.width, img.naturalWidth || 0);
-  const height = Math.max(rect.height, img.naturalHeight || 0);
-  return width >= MIN_IMAGE_SIZE && height >= MIN_IMAGE_SIZE;
-}
 
 function start() {
   const plugin = getPluginForHost(location.hostname);
@@ -74,12 +36,26 @@ function start() {
       "[karakeep] GM_setValue is unavailable, so the API key cannot be stored. Enable the userscript manager's storage grant.",
     );
   }
+  if (!hasGmRequest()) {
+    console.warn(
+      "[karakeep] GM_xmlhttpRequest is unavailable, so requests cannot be sent. Enable the userscript manager's request grant.",
+    );
+  }
+
+  const isInlineMode = typeof plugin.findInlineTargets === "function";
 
   let current = null;
+  let activeInlineEntry = null;
+  let inlineManager = null;
   let hideTimer;
+  let flashTimer;
   let lastPointerCheck = 0;
+  let lastPointer = null;
+  let buttonHovered = false;
   let busy = false;
   let needsAuth = false;
+  // Tracks a list picked via right-click while a save is already in flight.
+  let pendingList;
 
   // Saves are serialized: one image costs two API calls and the server allows
   // 30 of each per minute.
@@ -90,15 +66,51 @@ function start() {
     return run;
   }
 
+  function filterAllowedMediaUrls(urls) {
+    const seen = new Set();
+    const safe = [];
+    for (const url of urls || []) {
+      if (!isHttpsUrl(url)) continue;
+      if (!plugin.isAllowedImageUrl(url)) continue;
+      if (seen.has(url)) continue;
+      seen.add(url);
+      safe.push(url);
+    }
+    return safe;
+  }
+
+  async function fetchPluginMetadataJson(url) {
+    if (!isHttpsUrl(url) || !plugin.isAllowedMetadataUrl?.(url)) {
+      throw new SaveError("unsupported", "Blocked metadata URL");
+    }
+    return apiJson({ method: "GET", url });
+  }
+
   const overlay = new Overlay({
     pluginId: plugin.id,
-    onActivate: () => activate(),
-    onHoverStart: cancelHide,
-    onHoverEnd: scheduleHide,
+    pluginLabel: plugin.label,
+    onActivate: () => void activate(),
+    onHoverStart: () => {
+      buttonHovered = true;
+      cancelHide();
+    },
+    onHoverEnd: () => {
+      buttonHovered = false;
+      scheduleHide();
+    },
+    onMenuOpen: () => {
+      cancelHide();
+      cancelFlash();
+    },
     onSettingsChanged: () => {
       needsAuth = false;
+      if (isInlineMode) {
+        inlineManager?.scan();
+        inlineManager?.syncAll({ resetErrors: true });
+      }
     },
-    onSelectList: (list) => void selectList(list),
+    onSelectList: (list) =>
+      void (isInlineMode ? selectInlineList(list) : selectList(list)),
   });
 
   if (typeof GM_registerMenuCommand === "function") {
@@ -107,9 +119,373 @@ function start() {
     });
     GM_registerMenuCommand("Karakeep: forget saved images", () => {
       resetSaved();
-      hideNow();
+      if (isInlineMode) {
+        inlineManager?.syncAll({ resetErrors: true });
+      } else {
+        hideNow();
+      }
+      overlay.showNotice("Cleared saved-image memory.");
       console.info("[karakeep] cleared the saved-image memory");
     });
+  }
+
+  function ensureReadyForItems(items) {
+    const dest = getDestination(plugin.id);
+    const needsLocal = items.some(
+      (item) => dest.mode === "local" || item.type === "video",
+    );
+    const needsKarakeep = items.some(
+      (item) => dest.mode === "karakeep" && item.type !== "video",
+    );
+
+    if (needsLocal && !hasGmDownload()) {
+      overlay.openSettings(
+        "Enable GM_download in your userscript manager to save locally.",
+        "local",
+      );
+      return false;
+    }
+
+    if (needsKarakeep) {
+      if (!hasGmStorage() || !hasGmRequest()) {
+        overlay.openSettings();
+        return false;
+      }
+      if (!getConfig()) {
+        overlay.openSettings(
+          "Set your Karakeep server and API key — or switch destination to Local folder.",
+        );
+        return false;
+      }
+      if (needsAuth) {
+        overlay.openSettings("Sign in to Karakeep to start saving images.");
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  function ensureReadyToSave() {
+    return ensureReadyForItems([{ type: "image" }]);
+  }
+
+  async function saveMediaItems(rawItems, { list, onProgress } = {}) {
+    const dest = getDestination(plugin.id);
+
+    const prepared = rawItems
+      .filter((item) => item && item.key)
+      .map((item) => ({
+        ...item,
+        candidates: filterAllowedMediaUrls(item.candidates),
+      }))
+      .filter(
+        (item) =>
+          item.candidates.length > 0 ||
+          typeof item.resolveCandidates === "function",
+      );
+
+    const uniqueTitles = disambiguateTitles(
+      prepared.map((item) => item.title || `${plugin.label} media`),
+    );
+    const unsaved = prepared
+      .map((item, idx) => ({ ...item, title: uniqueTitles[idx] }))
+      .filter((item) => {
+        const itemMode =
+          dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
+        return !isSavedForMode(item.key, itemMode);
+      });
+
+    let savedCount = 0;
+    let localCount = 0;
+    let karakeepCount = 0;
+    let warning;
+    let lastFailure = null;
+    const bookmarkIds = [];
+
+    for (let i = 0; i < unsaved.length; i += 1) {
+      const item = unsaved[i];
+      onProgress?.(i + 1, unsaved.length);
+
+      let candidates = item.candidates;
+      if (
+        candidates.length === 0 &&
+        typeof item.resolveCandidates === "function"
+      ) {
+        try {
+          const resolved = await item.resolveCandidates(
+            fetchPluginMetadataJson,
+          );
+          candidates = filterAllowedMediaUrls(resolved);
+        } catch (error) {
+          console.warn("[karakeep] couldn't resolve media URL", error);
+          lastFailure = {
+            ok: false,
+            code: error instanceof SaveError ? error.code : "network",
+            message:
+              error instanceof SaveError
+                ? error.message
+                : "Couldn't find a downloadable video stream",
+          };
+          continue;
+        }
+      }
+
+      if (candidates.length === 0) {
+        lastFailure = {
+          ok: false,
+          code: "unsupported",
+          message:
+            item.type === "video"
+              ? "Couldn't extract MP4 stream for this video"
+              : "No downloadable media URL found",
+        };
+        continue;
+      }
+
+      // Videos always download locally because Karakeep asset bookmarks only
+      // accept images and PDFs.
+      const saveLocally = dest.mode === "local" || item.type === "video";
+      const result = await enqueue(() =>
+        saveLocally
+          ? performLocalSave({
+              candidates,
+              imageKey: item.key,
+              title: item.title,
+              folder: dest.folder,
+              mediaType: item.type,
+            })
+          : performSave({
+              candidates,
+              imageKey: item.key,
+              title: item.title,
+              sourceUrl: item.sourceUrl,
+              listId: list?.id,
+            }),
+      );
+
+      if (result.ok) {
+        savedCount += 1;
+        if (saveLocally) localCount += 1;
+        else karakeepCount += 1;
+        if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
+        if (result.listNotFound) {
+          setDefaultList(plugin.id, null);
+        }
+        if (result.warning && !warning) {
+          warning = result.warning;
+        }
+        continue;
+      }
+
+      lastFailure = result;
+      if (
+        result.code === "auth" ||
+        result.code === "rate_limited" ||
+        result.code === "grant_missing"
+      ) {
+        break;
+      }
+    }
+
+    return {
+      ok: !lastFailure,
+      mode: dest.mode,
+      folder: dest.folder,
+      savedCount,
+      localCount,
+      karakeepCount,
+      attempted: unsaved.length,
+      total: prepared.length,
+      bookmarkIds,
+      warning,
+      lastFailure,
+    };
+  }
+
+  function getEntryMediaItems(entry) {
+    if (typeof entry.target.getMediaItems === "function") {
+      return entry.target.getMediaItems({ allowVideos: true });
+    }
+    return (entry.target.getImages?.() ?? []).map((img) => {
+      const url = img.currentSrc || img.src || "";
+      return {
+        type: "image",
+        key: url ? plugin.getImageKey(url) : "",
+        candidates: buildImageCandidates(img, plugin),
+        title: pickTitle(plugin.getTitleCandidates(img), plugin.label, plugin),
+        sourceUrl: plugin.getSourcePageUrl(img),
+      };
+    });
+  }
+
+  async function activateInline(entry) {
+    if (entry.busy) return;
+
+    const items = getEntryMediaItems(entry);
+    if (items.length === 0) return;
+
+    const dest = getDestination(plugin.id);
+    const unsavedItems = items.filter((item) => {
+      const itemMode =
+        dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
+      return !isSavedForMode(item.key, itemMode);
+    });
+    if (unsavedItems.length === 0) {
+      inlineManager?.syncAll();
+      return;
+    }
+
+    if (!ensureReadyForItems(unsavedItems)) return;
+
+    const defaultList = getDefaultList(plugin.id);
+    entry.busy = true;
+    entry.control.setState("saving");
+
+    const summary = await saveMediaItems(items, {
+      list: defaultList,
+      onProgress: (index, total) => {
+        if (total > 1) {
+          entry.control.setState("saving", `Saving ${index}/${total}…`);
+        }
+      },
+    });
+
+    entry.busy = false;
+
+    if (summary.ok) {
+      needsAuth = false;
+      const countText =
+        summary.total > 1 ? `Saved ${summary.total} items` : "Saved";
+      const destText = summary.folder
+        ? `Downloads/${summary.folder}`
+        : "Downloads";
+      let label;
+      if (summary.localCount > 0 && summary.karakeepCount === 0) {
+        label = `${countText} to ${destText}`;
+      } else if (summary.localCount > 0 && summary.karakeepCount > 0) {
+        label = `Saved ${summary.karakeepCount} to Karakeep and ${summary.localCount} to ${destText}`;
+      } else {
+        label =
+          summary.warning ??
+          (defaultList?.name
+            ? `${countText} to ${defaultList.name}`
+            : `${countText} to Karakeep`);
+      }
+      entry.control.setState("saved", label);
+      overlay.announce(label);
+      inlineManager?.syncAll();
+      return;
+    }
+
+    const failure = summary.lastFailure;
+    needsAuth = failure?.code === "auth";
+    const errorLabel =
+      summary.savedCount > 0
+        ? `Saved ${summary.savedCount}/${summary.attempted} — click to retry remaining`
+        : failure?.message ||
+          ERROR_MESSAGES[failure?.code] ||
+          ERROR_MESSAGES.other;
+    entry.control.setState("error", errorLabel);
+    overlay.announce(errorLabel);
+
+    if (needsAuth) {
+      overlay.openSettings("Karakeep rejected the API key. Check it below.");
+    }
+    inlineManager?.syncAll();
+  }
+
+  async function selectInlineList(list) {
+    const entry = activeInlineEntry;
+    activeInlineEntry = null;
+
+    if (!list) {
+      setDefaultList(plugin.id, null);
+      overlay.showNotice(`New saves from ${plugin.label} go to your inbox.`);
+      return;
+    }
+
+    setDefaultList(plugin.id, list);
+    if (!entry || !getConfig()) return;
+
+    const allItems = getEntryMediaItems(entry);
+    const items = allItems.filter((item) => item.type !== "video");
+    if (items.length === 0) {
+      if (allItems.some((item) => item.type === "video")) {
+        overlay.showNotice(
+          `Default list set to ${list.name} for photos (videos always save locally).`,
+        );
+      }
+      return;
+    }
+
+    const alreadySaved = [];
+    let hasUnsaved = false;
+    for (const item of items) {
+      const bookmarkId = getKarakeepBookmarkId(item.key);
+      if (bookmarkId) {
+        alreadySaved.push(bookmarkId);
+      } else {
+        hasUnsaved = true;
+      }
+    }
+
+    if (alreadySaved.length > 0 && !entry.busy) {
+      entry.busy = true;
+      entry.control.setState("saving", `Adding to ${list.name}…`);
+      let listError = null;
+      for (const bookmarkId of alreadySaved) {
+        try {
+          await enqueue(() => addBookmarkToList(list.id, bookmarkId));
+        } catch (error) {
+          if (error instanceof SaveError && error.status === 404) {
+            setDefaultList(plugin.id, null);
+          }
+          listError = error;
+          console.warn("[karakeep] couldn't add to the list", error);
+          break;
+        }
+      }
+      entry.busy = false;
+
+      if (listError) {
+        entry.control.setState("error", describeListError(listError));
+        return;
+      }
+      if (!hasUnsaved) {
+        const label = `Added to ${list.name}`;
+        entry.control.setState("saved", label);
+        overlay.announce(label);
+        inlineManager?.syncAll();
+        return;
+      }
+    }
+
+    if (hasUnsaved) {
+      await activateInline(entry);
+    }
+  }
+
+  if (isInlineMode) {
+    inlineManager = new InlineManager({
+      plugin,
+      getOptions: () => {
+        const dest = getDestination(plugin.id);
+        return {
+          mode: dest.mode,
+          allowVideos: true,
+          localFolder: dest.folder,
+        };
+      },
+      onActivate: (entry) => void activateInline(entry),
+      onContextMenu: (entry, x, y) => {
+        activeInlineEntry = entry;
+        void overlay.openMenu(x, y);
+      },
+    });
+    inlineManager.start();
+    console.info(`[karakeep] image saver ready (${plugin.label}, inline)`);
+    return;
   }
 
   document.addEventListener("pointermove", onPointerMove, {
@@ -121,10 +497,14 @@ function start() {
     capture: true,
   });
   window.addEventListener("resize", onScrollOrResize, { passive: true });
-  document.addEventListener("mouseleave", hideNow);
+  document.addEventListener("mouseleave", () => {
+    lastPointer = null;
+    hideNow();
+  });
 
   function onPointerMove(event) {
-    if (overlay.settingsOpen || overlay.menuOpen) return;
+    lastPointer = { x: event.clientX, y: event.clientY };
+    if (overlay.settingsOpen || overlay.menuOpen || busy) return;
 
     const now = performance.now();
     if (now - lastPointerCheck < POINTER_THROTTLE_MS) return;
@@ -141,6 +521,7 @@ function start() {
 
   function showFor(img) {
     cancelHide();
+    cancelFlash();
 
     const url = img.currentSrc || img.src;
     if (!url || !plugin.isEligibleImage(img)) {
@@ -155,78 +536,169 @@ function start() {
     }
 
     const key = plugin.getImageKey(url);
+    const dest = getDestination(plugin.id);
     current = { img, key };
-    if (isSaved(key)) {
-      overlay.showButton(rect, "saved", "Already saved to Karakeep");
+    if (isSavedForMode(key, dest.mode)) {
+      overlay.showButton(rect, "saved", "Already saved");
+    } else if (dest.mode === "local") {
+      const target = dest.folder ? `Downloads/${dest.folder}` : "Downloads";
+      overlay.showButton(
+        rect,
+        "idle",
+        `Save image to ${target} (right-click for options)`,
+      );
     } else {
       overlay.showButton(rect, "idle");
     }
   }
 
+  function pointerStillOn(img) {
+    if (buttonHovered) return true;
+    if (!lastPointer) return false;
+    return findImageAt(lastPointer.x, lastPointer.y, overlay.host) === img;
+  }
+
+  function reconcilePointerAfterBusy(previousImg, showDelayMs) {
+    if (overlay.settingsOpen || overlay.menuOpen) return;
+
+    if (lastPointer && !buttonHovered) {
+      const hovered = findImageAt(lastPointer.x, lastPointer.y, overlay.host);
+      if (hovered && hovered !== previousImg) {
+        showFor(hovered);
+        return;
+      }
+      if (!hovered) {
+        scheduleFlashHide(current?.key, showDelayMs);
+        return;
+      }
+    }
+
+    if (showDelayMs > 0) {
+      scheduleFlashHide(current?.key, showDelayMs);
+    }
+  }
+
   async function activate() {
     if (!current) return;
-
-    if (!hasGmStorage()) {
-      overlay.openSettings();
-      return;
-    }
-
-    const config = getConfig();
-    if (!config) {
-      overlay.openSettings(
-        "Set your Karakeep server and API key to start saving images.",
-      );
-      return;
-    }
-    if (needsAuth) {
-      overlay.openSettings("Sign in to Karakeep to start saving images.");
-      return;
-    }
-    if (busy || isSaved(current.key)) return;
+    if (!ensureReadyToSave()) return;
+    const dest = getDestination(plugin.id);
+    if (busy || isSavedForMode(current.key, dest.mode)) return;
 
     const { img, key } = current;
-    if (!(img.currentSrc || img.src)) return;
-
-    const title = pickTitle(plugin.getTitleCandidates(img), plugin.label);
-    const sourceUrl = plugin.getSourcePageUrl(img);
     const candidates = buildImageCandidates(img, plugin);
+    if (candidates.length === 0) return;
+
+    const title = pickTitle(
+      plugin.getTitleCandidates(img),
+      plugin.label,
+      plugin,
+    );
+    const sourceUrl = plugin.getSourcePageUrl(img);
     const defaultList = getDefaultList(plugin.id);
 
     busy = true;
+    pendingList = undefined;
+    cancelHide();
+    cancelFlash();
     overlay.setState("saving");
 
     const result = await enqueue(() =>
-      performSave({
-        candidates,
-        imageKey: key,
-        title,
-        sourceUrl,
-        listId: defaultList?.id,
-      }),
+      dest.mode === "local"
+        ? performLocalSave({
+            candidates,
+            imageKey: key,
+            title,
+            folder: dest.folder,
+            mediaType: "image",
+          })
+        : performSave({
+            candidates,
+            imageKey: key,
+            title,
+            sourceUrl,
+            listId: defaultList?.id,
+          }),
     );
+
+    // Apply a list chosen mid-save to the newly created bookmark (Karakeep mode).
+    let statusMessage;
+    if (result.ok && dest.mode === "karakeep") {
+      if (result.listNotFound) {
+        setDefaultList(plugin.id, null);
+      }
+
+      if (pendingList !== undefined) {
+        const chosen = pendingList;
+        pendingList = undefined;
+        if (chosen?.id && chosen.id !== defaultList?.id) {
+          try {
+            await enqueue(() =>
+              addBookmarkToList(chosen.id, result.bookmarkId),
+            );
+            statusMessage = `Saved to ${chosen.name}`;
+          } catch (error) {
+            if (error instanceof SaveError && error.status === 404) {
+              setDefaultList(plugin.id, null);
+            }
+            console.warn(
+              "[karakeep] saved, but couldn't add to the chosen list",
+              error,
+            );
+            statusMessage = describeListError(error);
+          }
+        }
+      }
+    } else {
+      pendingList = undefined;
+    }
 
     busy = false;
 
     if (result.ok) {
       needsAuth = false;
-      overlay.setState(
-        "saved",
-        result.warning ??
-          (defaultList?.name ? `Saved to ${defaultList.name}` : undefined),
-      );
-      setTimeout(() => {
-        if (current?.key === key) hideNow();
-      }, SAVED_FLASH_MS);
+      const label =
+        dest.mode === "local"
+          ? `Saved to ${dest.folder ? `Downloads/${dest.folder}` : "Downloads"}`
+          : (statusMessage ??
+            result.warning ??
+            (defaultList?.name ? `Saved to ${defaultList.name}` : undefined));
+      if (current?.key === key) {
+        overlay.setState("saved", label);
+      }
+      reconcilePointerAfterBusy(img, SAVED_FLASH_MS);
       return;
     }
 
     needsAuth = result.code === "auth";
-    overlay.setState(
-      "error",
-      ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other,
-    );
+    if (current?.key === key) {
+      overlay.setState(
+        "error",
+        result.message || ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other,
+      );
+    }
     if (needsAuth) {
       overlay.openSettings("Karakeep rejected the API key. Check it below.");
+      return;
+    }
+    if (!pointerStillOn(img)) {
+      reconcilePointerAfterBusy(img, SAVED_FLASH_MS);
+    }
+  }
+
+  function scheduleFlashHide(expectedKey, delayMs) {
+    cancelFlash();
+    flashTimer = window.setTimeout(() => {
+      flashTimer = undefined;
+      if (current?.key === expectedKey && !overlay.menuOpen && !busy) {
+        hideNow();
+      }
+    }, delayMs);
+  }
+
+  function cancelFlash() {
+    if (flashTimer !== undefined) {
+      window.clearTimeout(flashTimer);
+      flashTimer = undefined;
     }
   }
 
@@ -238,7 +710,16 @@ function start() {
 
   function onScrollOrResize() {
     overlay.closeMenu();
-    scheduleHide();
+    if (busy && current?.img?.isConnected) {
+      const rect = current.img.getBoundingClientRect();
+      const inView = rect.bottom > 0 && rect.top < window.innerHeight;
+      if (inView) {
+        overlay.positionButton(rect);
+      }
+      overlay.setButtonVisible(inView);
+      return;
+    }
+    hideNow();
   }
 
   function cancelHide() {
@@ -251,6 +732,7 @@ function start() {
   function hideNow() {
     if (busy) return;
     cancelHide();
+    cancelFlash();
     overlay.closeMenu();
     current = null;
     overlay.hideButton();
@@ -259,9 +741,14 @@ function start() {
   async function selectList(list) {
     if (!list) {
       setDefaultList(plugin.id, null);
+      if (busy) {
+        pendingList = null;
+        return;
+      }
       if (current) {
+        const dest = getDestination(plugin.id);
         overlay.setState(
-          isSaved(current.key) ? "saved" : "idle",
+          isSavedForMode(current.key, dest.mode) ? "saved" : "idle",
           "New saves from this site go to your inbox",
         );
       }
@@ -271,15 +758,28 @@ function start() {
     setDefaultList(plugin.id, list);
     if (!getConfig() || !current) return;
 
-    const existing = getSavedEntry(current.key);
-    if (existing?.id) {
-      // Already saved: attach the existing bookmark to the chosen list.
+    if (busy) {
+      pendingList = list;
+      return;
+    }
+
+    const targetKey = current.key;
+    const bookmarkId = getKarakeepBookmarkId(targetKey);
+    if (bookmarkId) {
+      // Already saved to Karakeep: attach the existing bookmark to the list.
       try {
-        await addBookmarkToList(list.id, existing.id);
-        overlay.setState("saved", `Added to ${list.name}`);
+        await enqueue(() => addBookmarkToList(list.id, bookmarkId));
+        if (current?.key === targetKey) {
+          overlay.setState("saved", `Added to ${list.name}`);
+        }
       } catch (error) {
+        if (error instanceof SaveError && error.status === 404) {
+          setDefaultList(plugin.id, null);
+        }
         console.warn("[karakeep] couldn't add to the list", error);
-        overlay.setState("error", describeListError(error));
+        if (current?.key === targetKey) {
+          overlay.setState("error", describeListError(error));
+        }
       }
       return;
     }

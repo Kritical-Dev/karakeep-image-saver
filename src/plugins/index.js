@@ -7,8 +7,9 @@
  */
 
 import { pinterest } from "./pinterest.js";
+import { x } from "./x.js";
 
-export const SITE_PLUGINS = [pinterest];
+export const SITE_PLUGINS = [pinterest, x];
 
 export function getPluginForHost(hostname) {
   return SITE_PLUGINS.find((plugin) => plugin.matchesHost(hostname));
