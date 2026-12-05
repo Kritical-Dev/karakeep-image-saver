@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.6.1
+// @version      0.7.0
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -33,9 +33,90 @@
 "use strict";
 
 (() => {
+  // src/core/targeting.js
+  var MIN_IMAGE_SIZE = 120;
+  function containsPoint(element, x2, y) {
+    const rect = element.getBoundingClientRect();
+    return x2 >= rect.left && x2 <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+  function isImageElement(element) {
+    if (!element) return false;
+    if (typeof HTMLImageElement !== "undefined") {
+      return element instanceof HTMLImageElement;
+    }
+    return element.tagName === "IMG";
+  }
+  function isDomElement(element) {
+    if (!element) return false;
+    if (typeof Element !== "undefined") {
+      return element instanceof Element;
+    }
+    return typeof element.closest === "function";
+  }
+  function findImageAt(x2, y, ownHost, elementsFromPoint = (px, py) => document.elementsFromPoint(px, py)) {
+    const elements = elementsFromPoint(x2, y);
+    for (const element of elements) {
+      if (element === ownHost) continue;
+      if (isImageElement(element)) return element;
+    }
+    for (const element of elements.slice(0, 8)) {
+      if (!isDomElement(element) || element === ownHost) continue;
+      const scope = element.closest("a, picture, figure, [role='link']");
+      if (!scope) continue;
+      for (const img of scope.querySelectorAll("img")) {
+        if (containsPoint(img, x2, y)) return img;
+      }
+    }
+    return null;
+  }
+  function isLargeEnough(img, rect) {
+    const width = Math.max(rect.width, img.naturalWidth || 0);
+    const height = Math.max(rect.height, img.naturalHeight || 0);
+    return width >= MIN_IMAGE_SIZE && height >= MIN_IMAGE_SIZE;
+  }
+  function isHttpsUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      return new URL(rawUrl).protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+  function buildImageCandidates(img, plugin) {
+    const isAllowed = (url) => {
+      if (!isHttpsUrl(url)) return false;
+      if (typeof plugin.isAllowedImageUrl === "function") {
+        return Boolean(plugin.isAllowedImageUrl(url));
+      }
+      return true;
+    };
+    const current = img.currentSrc || img.src;
+    const raw = plugin.getImageCandidates?.(img) ?? [];
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const url of [...raw, current]) {
+      if (!isAllowed(url) || seen.has(url)) continue;
+      seen.add(url);
+      candidates.push(url);
+    }
+    return candidates;
+  }
+
   // src/plugins/pinterest.js
   var PIN_CONTAINER = '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item]';
   var PIN_LINK = 'a[href*="/pin/"]';
+  var PIN_ACTION_BAR = '[data-test-id="pin-action-bar"], [data-test-id="pinrep-action-bar"]';
+  var PIN_ACTION_BUTTON = [
+    '[data-test-id="more-options-button"]',
+    '[data-test-id="pinrep-share-button"]',
+    '[data-test-id="visual-search-button"]',
+    'button[aria-label="More options"]',
+    'button[aria-label*="Share"]',
+    '[data-test-id="PinBetterSaveButton"]',
+    '[data-test-id="save-button"]'
+  ].join(", ");
+  var CLOSEUP_CONTAINER = '[data-test-id="closeup-body"], [data-test-id="closeup-brick-grid"], [data-test-id="pin-closeup-card"]';
+  var CLOSEUP_ACTION_BAR = '[data-test-id="closeup-action-bar"]';
   var PINTEREST_HOST = /(^|\.)pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i;
   function isPinimgUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
@@ -139,10 +220,37 @@
     add(imageUrl, currentRank);
     return entries.sort((a, b) => b.rank - a.rank).map((entry) => entry.url);
   }
+  function findPinActionContainer(scope) {
+    const bar = scope.querySelector(PIN_ACTION_BAR);
+    if (bar) return bar;
+    const btn = scope.querySelector(PIN_ACTION_BUTTON);
+    if (!btn) return null;
+    const parent = btn.parentElement;
+    if (parent && parent.parentElement && parent.children?.length === 1) {
+      return parent.parentElement;
+    }
+    return parent || null;
+  }
+  function findPrimaryPinImage(scope) {
+    let best = null;
+    let bestArea = -1;
+    for (const img of scope.querySelectorAll("img")) {
+      const src = img.currentSrc || img.src || "";
+      if (!isPinimgUrl(src)) continue;
+      const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : { width: 236, height: 236 };
+      if (!isLargeEnough(img, rect)) continue;
+      const area = Math.max(rect.width, img.naturalWidth || 0) * Math.max(rect.height, img.naturalHeight || 0);
+      if (area > bestArea) {
+        bestArea = area;
+        best = img;
+      }
+    }
+    return best;
+  }
   var pinterest = {
     id: "pinterest",
     label: "Pinterest",
-    description: "Show a save button when you hover a pin image.",
+    description: "Inject a save button beside Pinterest's pin action buttons on hover and closeup views.",
     pageMatches: [
       "https://*.pinterest.com/*",
       "https://*.pinterest.co.uk/*",
@@ -164,6 +272,49 @@
     },
     isEligibleImage(img) {
       return isPinimgUrl(img.currentSrc || img.src || "");
+    },
+    findInlineTargets(root) {
+      const targets = [];
+      const seenContainers = /* @__PURE__ */ new Set();
+      for (const bar of root.querySelectorAll(CLOSEUP_ACTION_BAR)) {
+        try {
+          if (seenContainers.has(bar)) continue;
+          const closeupScope = bar.closest(CLOSEUP_CONTAINER) || root;
+          const img = findPrimaryPinImage(closeupScope);
+          if (!img) continue;
+          seenContainers.add(bar);
+          targets.push({
+            container: bar,
+            getImages: () => {
+              const currentImg = findPrimaryPinImage(closeupScope);
+              return currentImg ? [currentImg] : [];
+            },
+            variant: "pill"
+          });
+        } catch (error) {
+          console.warn("[karakeep] skipped Pinterest closeup bar", error);
+        }
+      }
+      for (const card of root.querySelectorAll(PIN_CONTAINER)) {
+        try {
+          const container = findPinActionContainer(card);
+          if (!container || seenContainers.has(container)) continue;
+          const img = findPrimaryPinImage(card);
+          if (!img) continue;
+          seenContainers.add(container);
+          targets.push({
+            container,
+            getImages: () => {
+              const currentImg = findPrimaryPinImage(card);
+              return currentImg ? [currentImg] : [];
+            },
+            variant: "pill"
+          });
+        } catch (error) {
+          console.warn("[karakeep] skipped Pinterest card during scan", error);
+        }
+      }
+      return targets;
     },
     getTitleCandidates(img) {
       const container = img.closest(PIN_CONTAINER);
@@ -2783,7 +2934,7 @@ Content-Type: ${safeType}\r
 
   // src/core/inline.js
   var INLINE_ATTR = "data-karakeep-inline";
-  var SCAN_DEBOUNCE_MS = 150;
+  var SCAN_DEBOUNCE_MS = 50;
   var INLINE_STYLES = `
   :host {
     display: inline-flex;
@@ -2833,6 +2984,34 @@ Content-Type: ${safeType}\r
     background: rgba(244, 33, 46, 0.1);
     color: #f4212e;
   }
+  .ks-inline-btn[data-variant="pill"] {
+    width: 32px;
+    height: 32px;
+    background: rgba(255, 255, 255, 0.92);
+    color: #111;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  }
+  .ks-inline-btn[data-variant="pill"]:hover,
+  .ks-inline-btn[data-variant="pill"]:focus-visible {
+    background: #fff;
+    color: #111;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="saving"] {
+    background: rgba(20, 20, 22, 0.92);
+    color: #fff;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="saved"],
+  .ks-inline-btn[data-variant="pill"][data-state="saved"]:hover,
+  .ks-inline-btn[data-variant="pill"][data-state="saved"]:focus-visible {
+    background: #2e7d32;
+    color: #fff;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="error"],
+  .ks-inline-btn[data-variant="pill"][data-state="error"]:hover,
+  .ks-inline-btn[data-variant="pill"][data-state="error"]:focus-visible {
+    background: #b3261e;
+    color: #fff;
+  }
   .ks-inline-btn svg {
     width: 18.75px;
     height: 18.75px;
@@ -2848,10 +3027,15 @@ Content-Type: ${safeType}\r
     .ks-inline-btn .spin { animation-duration: 2s; }
   }
 `;
-  function createInlineButton({ color, onActivate, onContextMenu }) {
+  function createInlineButton({
+    color,
+    variant = "ghost",
+    onActivate,
+    onContextMenu
+  }) {
     const host = document.createElement("div");
     host.setAttribute(INLINE_ATTR, "");
-    host.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:2px;";
+    host.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;pointer-events:auto;";
     if (color) {
       host.style.setProperty("--ks-inline-color", color);
     }
@@ -2861,6 +3045,7 @@ Content-Type: ${safeType}\r
     const button = document.createElement("button");
     button.type = "button";
     button.className = "ks-inline-btn";
+    button.dataset.variant = variant;
     button.dataset.state = "idle";
     button.replaceChildren(createIcon("idle"));
     button.title = TITLES.idle;
@@ -2990,6 +3175,7 @@ Content-Type: ${safeType}\r
           const entry = { target, control: null, busy: false };
           const control = createInlineButton({
             color: target.color,
+            variant: target.variant,
             onActivate: () => this.onActivate(entry),
             onContextMenu: (x2, y) => this.onContextMenu(entry, x2, y)
           });
@@ -3146,75 +3332,6 @@ Content-Type: ${safeType}\r
     }
     console.error("[karakeep] save failed", lastError);
     return { ok: false, code: "other" };
-  }
-
-  // src/core/targeting.js
-  var MIN_IMAGE_SIZE = 120;
-  function containsPoint(element, x2, y) {
-    const rect = element.getBoundingClientRect();
-    return x2 >= rect.left && x2 <= rect.right && y >= rect.top && y <= rect.bottom;
-  }
-  function isImageElement(element) {
-    if (!element) return false;
-    if (typeof HTMLImageElement !== "undefined") {
-      return element instanceof HTMLImageElement;
-    }
-    return element.tagName === "IMG";
-  }
-  function isDomElement(element) {
-    if (!element) return false;
-    if (typeof Element !== "undefined") {
-      return element instanceof Element;
-    }
-    return typeof element.closest === "function";
-  }
-  function findImageAt(x2, y, ownHost, elementsFromPoint = (px, py) => document.elementsFromPoint(px, py)) {
-    const elements = elementsFromPoint(x2, y);
-    for (const element of elements) {
-      if (element === ownHost) continue;
-      if (isImageElement(element)) return element;
-    }
-    for (const element of elements.slice(0, 8)) {
-      if (!isDomElement(element) || element === ownHost) continue;
-      const scope = element.closest("a, picture, figure, [role='link']");
-      if (!scope) continue;
-      for (const img of scope.querySelectorAll("img")) {
-        if (containsPoint(img, x2, y)) return img;
-      }
-    }
-    return null;
-  }
-  function isLargeEnough(img, rect) {
-    const width = Math.max(rect.width, img.naturalWidth || 0);
-    const height = Math.max(rect.height, img.naturalHeight || 0);
-    return width >= MIN_IMAGE_SIZE && height >= MIN_IMAGE_SIZE;
-  }
-  function isHttpsUrl(rawUrl) {
-    if (typeof rawUrl !== "string" || !rawUrl) return false;
-    try {
-      return new URL(rawUrl).protocol === "https:";
-    } catch {
-      return false;
-    }
-  }
-  function buildImageCandidates(img, plugin) {
-    const isAllowed = (url) => {
-      if (!isHttpsUrl(url)) return false;
-      if (typeof plugin.isAllowedImageUrl === "function") {
-        return Boolean(plugin.isAllowedImageUrl(url));
-      }
-      return true;
-    };
-    const current = img.currentSrc || img.src;
-    const raw = plugin.getImageCandidates?.(img) ?? [];
-    const candidates = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const url of [...raw, current]) {
-      if (!isAllowed(url) || seen.has(url)) continue;
-      seen.add(url);
-      candidates.push(url);
-    }
-    return candidates;
   }
 
   // src/core/index.js

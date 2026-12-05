@@ -9,7 +9,7 @@ import { TITLES, createIcon } from "./ui.js";
 
 export const INLINE_ATTR = "data-karakeep-inline";
 
-const SCAN_DEBOUNCE_MS = 150;
+const SCAN_DEBOUNCE_MS = 50;
 
 const INLINE_STYLES = `
   :host {
@@ -60,6 +60,34 @@ const INLINE_STYLES = `
     background: rgba(244, 33, 46, 0.1);
     color: #f4212e;
   }
+  .ks-inline-btn[data-variant="pill"] {
+    width: 32px;
+    height: 32px;
+    background: rgba(255, 255, 255, 0.92);
+    color: #111;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  }
+  .ks-inline-btn[data-variant="pill"]:hover,
+  .ks-inline-btn[data-variant="pill"]:focus-visible {
+    background: #fff;
+    color: #111;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="saving"] {
+    background: rgba(20, 20, 22, 0.92);
+    color: #fff;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="saved"],
+  .ks-inline-btn[data-variant="pill"][data-state="saved"]:hover,
+  .ks-inline-btn[data-variant="pill"][data-state="saved"]:focus-visible {
+    background: #2e7d32;
+    color: #fff;
+  }
+  .ks-inline-btn[data-variant="pill"][data-state="error"],
+  .ks-inline-btn[data-variant="pill"][data-state="error"]:hover,
+  .ks-inline-btn[data-variant="pill"][data-state="error"]:focus-visible {
+    background: #b3261e;
+    color: #fff;
+  }
   .ks-inline-btn svg {
     width: 18.75px;
     height: 18.75px;
@@ -76,11 +104,16 @@ const INLINE_STYLES = `
   }
 `;
 
-export function createInlineButton({ color, onActivate, onContextMenu }) {
+export function createInlineButton({
+  color,
+  variant = "ghost",
+  onActivate,
+  onContextMenu,
+}) {
   const host = document.createElement("div");
   host.setAttribute(INLINE_ATTR, "");
   host.style.cssText =
-    "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:2px;";
+    "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;pointer-events:auto;";
   if (color) {
     host.style.setProperty("--ks-inline-color", color);
   }
@@ -93,6 +126,7 @@ export function createInlineButton({ color, onActivate, onContextMenu }) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "ks-inline-btn";
+  button.dataset.variant = variant;
   button.dataset.state = "idle";
   button.replaceChildren(createIcon("idle"));
   button.title = TITLES.idle;
@@ -260,6 +294,7 @@ export class InlineManager {
         const entry = { target, control: null, busy: false };
         const control = createInlineButton({
           color: target.color,
+          variant: target.variant,
           onActivate: () => this.onActivate(entry),
           onContextMenu: (x, y) => this.onContextMenu(entry, x, y),
         });

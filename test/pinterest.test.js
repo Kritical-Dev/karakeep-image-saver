@@ -149,3 +149,48 @@ test("pinterest plugin strips Pinterest-specific title boilerplate and noise", (
     "Cozy Cabin",
   );
 });
+
+test("pinterest.findInlineTargets injects beside hover and closeup action buttons and skips avatars", () => {
+  const avatar = {
+    currentSrc: "https://i.pinimg.com/75x75_RS/ab/cd/avatar.jpg",
+    naturalWidth: 75,
+    naturalHeight: 75,
+    getBoundingClientRect: () => ({ width: 32, height: 32 }),
+  };
+  const pinImg = {
+    currentSrc: size("736x"),
+    naturalWidth: 736,
+    naturalHeight: 1100,
+    getBoundingClientRect: () => ({ width: 236, height: 350 }),
+  };
+  const hoverBar = { id: "hover-bar" };
+  const pinCard = {
+    querySelector: (sel) => (sel.includes("pin-action-bar") ? hoverBar : null),
+    querySelectorAll: (sel) => (sel === "img" ? [avatar, pinImg] : []),
+  };
+
+  const closeupBar = {
+    id: "closeup-bar",
+    closest: () => closeupBody,
+  };
+  const closeupBody = {
+    querySelectorAll: (sel) => (sel === "img" ? [pinImg] : []),
+  };
+
+  const fakeDoc = {
+    querySelectorAll: (sel) => {
+      if (sel.includes("closeup-action-bar")) return [closeupBar];
+      if (sel.includes("pinWrapper")) return [pinCard];
+      return [];
+    },
+  };
+
+  const targets = pinterest.findInlineTargets(fakeDoc);
+  assert.equal(targets.length, 2);
+  assert.equal(targets[0].container, closeupBar);
+  assert.equal(targets[0].variant, "pill");
+  assert.deepEqual(targets[0].getImages(), [pinImg]);
+  assert.equal(targets[1].container, hoverBar);
+  assert.equal(targets[1].variant, "pill");
+  assert.deepEqual(targets[1].getImages(), [pinImg]);
+});

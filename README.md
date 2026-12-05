@@ -4,11 +4,11 @@ One-click saving for supported sites — either to your self-hosted **Karakeep**
 server as an asset bookmark, or **directly to a local folder** inside your
 browser's `Downloads` directory (no Karakeep server required).
 
-Supported sites: **Pinterest** (hover button) and **X / Twitter** (inline
-button in the tweet action bar and photo lightbox, matching TwitterMediaHarvest
-placement; saves photos to Karakeep or local folder, and always downloads
-videos & GIFs locally as `.mp4`). Adding another site is a single plugin file
-(see [Adding a site](#adding-a-site)).
+Supported sites: **Pinterest** (inline button beside Pinterest's pin hover &
+closeup action buttons) and **X / Twitter** (inline button in the tweet action
+bar and photo lightbox, matching TwitterMediaHarvest placement; saves photos to
+Karakeep or local folder, and always downloads videos & GIFs locally as `.mp4`).
+Adding another site is a single plugin file (see [Adding a site](#adding-a-site)).
 
 ## Install
 

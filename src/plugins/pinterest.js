@@ -3,9 +3,25 @@
  * biggest available copy.
  */
 
+import { isLargeEnough } from "../core/targeting.js";
+
 const PIN_CONTAINER =
   '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item]';
 const PIN_LINK = 'a[href*="/pin/"]';
+const PIN_ACTION_BAR =
+  '[data-test-id="pin-action-bar"], [data-test-id="pinrep-action-bar"]';
+const PIN_ACTION_BUTTON = [
+  '[data-test-id="more-options-button"]',
+  '[data-test-id="pinrep-share-button"]',
+  '[data-test-id="visual-search-button"]',
+  'button[aria-label="More options"]',
+  'button[aria-label*="Share"]',
+  '[data-test-id="PinBetterSaveButton"]',
+  '[data-test-id="save-button"]',
+].join(", ");
+const CLOSEUP_CONTAINER =
+  '[data-test-id="closeup-body"], [data-test-id="closeup-brick-grid"], [data-test-id="pin-closeup-card"]';
+const CLOSEUP_ACTION_BAR = '[data-test-id="closeup-action-bar"]';
 
 // Matches pinterest.<tld> / <sub.>.pinterest.<tld> without matching spoofed
 // suffixes such as `pinterest.com.evil.com`.
@@ -165,10 +181,51 @@ export function pinimgImageCandidates(imageUrl, srcset) {
   return entries.sort((a, b) => b.rank - a.rank).map((entry) => entry.url);
 }
 
+function findPinActionContainer(scope) {
+  const bar = scope.querySelector(PIN_ACTION_BAR);
+  if (bar) return bar;
+
+  const btn = scope.querySelector(PIN_ACTION_BUTTON);
+  if (!btn) return null;
+  // Walk up from an inner button/wrapper to the flex row holding the action
+  // buttons (e.g. Share + More options, or Save).
+  const parent = btn.parentElement;
+  if (parent && parent.parentElement && parent.children?.length === 1) {
+    return parent.parentElement;
+  }
+  return parent || null;
+}
+
+function findPrimaryPinImage(scope) {
+  let best = null;
+  let bestArea = -1;
+
+  for (const img of scope.querySelectorAll("img")) {
+    const src = img.currentSrc || img.src || "";
+    if (!isPinimgUrl(src)) continue;
+    const rect =
+      typeof img.getBoundingClientRect === "function"
+        ? img.getBoundingClientRect()
+        : { width: 236, height: 236 };
+    if (!isLargeEnough(img, rect)) continue;
+
+    const area =
+      Math.max(rect.width, img.naturalWidth || 0) *
+      Math.max(rect.height, img.naturalHeight || 0);
+    if (area > bestArea) {
+      bestArea = area;
+      best = img;
+    }
+  }
+
+  return best;
+}
+
 export const pinterest = {
   id: "pinterest",
   label: "Pinterest",
-  description: "Show a save button when you hover a pin image.",
+  description:
+    "Inject a save button beside Pinterest's pin action buttons on hover and closeup views.",
 
   pageMatches: [
     "https://*.pinterest.com/*",
@@ -194,6 +251,55 @@ export const pinterest = {
 
   isEligibleImage(img) {
     return isPinimgUrl(img.currentSrc || img.src || "");
+  },
+
+  findInlineTargets(root) {
+    const targets = [];
+    const seenContainers = new Set();
+
+    // 1. Pin closeup detail page action bar (`/pin/...`).
+    for (const bar of root.querySelectorAll(CLOSEUP_ACTION_BAR)) {
+      try {
+        if (seenContainers.has(bar)) continue;
+        const closeupScope = bar.closest(CLOSEUP_CONTAINER) || root;
+        const img = findPrimaryPinImage(closeupScope);
+        if (!img) continue;
+        seenContainers.add(bar);
+        targets.push({
+          container: bar,
+          getImages: () => {
+            const currentImg = findPrimaryPinImage(closeupScope);
+            return currentImg ? [currentImg] : [];
+          },
+          variant: "pill",
+        });
+      } catch (error) {
+        console.warn("[karakeep] skipped Pinterest closeup bar", error);
+      }
+    }
+
+    // 2. Pin cards in feeds/boards (action bar mounts when hovered).
+    for (const card of root.querySelectorAll(PIN_CONTAINER)) {
+      try {
+        const container = findPinActionContainer(card);
+        if (!container || seenContainers.has(container)) continue;
+        const img = findPrimaryPinImage(card);
+        if (!img) continue;
+        seenContainers.add(container);
+        targets.push({
+          container,
+          getImages: () => {
+            const currentImg = findPrimaryPinImage(card);
+            return currentImg ? [currentImg] : [];
+          },
+          variant: "pill",
+        });
+      } catch (error) {
+        console.warn("[karakeep] skipped Pinterest card during scan", error);
+      }
+    }
+
+    return targets;
   },
 
   getTitleCandidates(img) {

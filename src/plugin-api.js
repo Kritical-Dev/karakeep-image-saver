@@ -41,6 +41,7 @@
  * @property {() => HTMLImageElement[]} [getImages]
  * @property {(options?: { allowVideos?: boolean }) => InlineMediaItem[]} [getMediaItems]
  * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).
+ * @property {"ghost" | "pill"} [variant]      Visual style: `"ghost"` (X action bar) or `"pill"` (Pinterest overlay).
  */
 
 /** Fields the build and the runtime require on every plugin. */

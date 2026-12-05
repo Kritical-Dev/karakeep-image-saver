@@ -2,6 +2,11 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.7.0 — 2026-12-05
+
+### Changed
+- **Pinterest inline action-bar injection:** Switched Pinterest from the floating fixed-position overlay to inline injection right beside Pinterest's native pin hover buttons (Share / More / Save) and pin closeup action bar, styled as a matching circular pill (`variant: "pill"`). The button now appears/disappears with Pinterest's own hover state and scrolls natively with each pin.
+
 ## 0.6.1 — 2026-12-05
 
 ### Changed
