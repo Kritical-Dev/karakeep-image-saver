@@ -1,5 +1,5 @@
 /**
- * The in-page UI: save button, settings panel, and list menu.
+ * The in-page UI: settings panel, right-click list/actions menu, and notices.
  *
  * Everything lives in one closed shadow root appended to `<html>`, so the site's
  * CSS can't reach it and its React tree is never modified.
@@ -106,33 +106,6 @@ export const TITLES = {
 };
 
 const STYLES = `
-  .ks-button {
-    position: fixed;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 0;
-    border-radius: 10px;
-    background: rgba(20, 20, 22, 0.92);
-    color: #fff;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-    cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms ease, background 120ms ease;
-    font: inherit;
-  }
-  .ks-button.visible { opacity: 1; pointer-events: auto; }
-  .ks-button[data-state="saved"] { background: #2e7d32; }
-  .ks-button[data-state="error"] { background: #b3261e; }
-  .ks-button svg { width: 18px; height: 18px; }
-  .ks-button .spin { animation: ks-spin 800ms linear infinite; }
-  @keyframes ks-spin { to { transform: rotate(360deg); } }
-
   .ks-panel {
     position: fixed;
     top: 50%;
@@ -141,6 +114,8 @@ const STYLES = `
     display: none;
     box-sizing: border-box;
     width: min(340px, calc(100vw - 32px));
+    max-height: 85vh;
+    overflow-y: auto;
     padding: 16px;
     border-radius: 14px;
     background: #17171a;
@@ -310,7 +285,6 @@ const STYLES = `
     margin: 5px 4px;
     background: rgba(255, 255, 255, 0.1);
   }
-  .ks-panel { max-height: 85vh; overflow-y: auto; }
   .ks-notice {
     position: fixed;
     right: 16px;
@@ -390,15 +364,11 @@ const STYLES = `
     font-size: 11px;
     color: #7a7a82;
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ks-button { transition: none; }
-    .ks-button .spin { animation-duration: 2s; }
-  }
 `;
 
-const BUTTON_SIZE = 36;
-const GAP = 8;
+const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024;
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]):not(.ks-sr-only), select:not([disabled]), textarea:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])';
 
 export class Overlay {
   constructor(handlers) {
@@ -408,6 +378,7 @@ export class Overlay {
     this.menuRequestId = 0;
     this.noticeTimer = undefined;
     this.closeTimer = undefined;
+    this.previouslyFocused = null;
 
     this.host = document.createElement("div");
     this.host.setAttribute("data-karakeep-image-saver", "");
@@ -418,16 +389,6 @@ export class Overlay {
 
     const style = document.createElement("style");
     style.textContent = STYLES;
-
-    this.button = document.createElement("button");
-    this.button.type = "button";
-    this.button.className = "ks-button";
-    this.button.dataset.state = "idle";
-    this.button.replaceChildren(createIcon("idle"));
-    this.button.title = TITLES.idle;
-    this.button.setAttribute("aria-label", TITLES.idle);
-    this.button.setAttribute("aria-hidden", "true");
-    this.button.tabIndex = -1;
 
     this.liveRegion = document.createElement("div");
     this.liveRegion.className = "ks-sr-only";
@@ -441,35 +402,50 @@ export class Overlay {
     this.panel = this.createPanel();
     this.menu = this.createMenu();
 
-    // Swallow gestures so the site doesn't treat them as a click on the image.
-    for (const eventName of ["pointerdown", "mousedown", "mouseup"]) {
-      this.button.addEventListener(eventName, (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      });
-    }
-    this.button.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.handlers.onActivate();
-    });
-    this.button.addEventListener("mouseenter", () =>
-      this.handlers.onHoverStart(),
-    );
-    this.button.addEventListener("mouseleave", () =>
-      this.handlers.onHoverEnd(),
-    );
-    this.button.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      void this.openMenu(event.clientX, event.clientY);
-    });
-
     for (const eventName of ["pointerdown", "click"]) {
       this.panel.root.addEventListener(eventName, (event) => {
         event.stopPropagation();
       });
     }
+    this.panel.root.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab" || !this.settingsOpen) return;
+      const focusable = Array.from(
+        this.panel.root.querySelectorAll(FOCUSABLE_SELECTOR),
+      ).filter((node) => node.offsetParent !== null);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = this.shadow.activeElement;
+      if (event.shiftKey && (active === first || !focusable.includes(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (
+        !event.shiftKey &&
+        (active === last || !focusable.includes(active))
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    this.menu.addEventListener("keydown", (event) => {
+      if (!this.menuOpen) return;
+      const items = Array.from(this.menu.querySelectorAll(".ks-menu-item"));
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(this.shadow.activeElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[(currentIdx + 1) % items.length].focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[(currentIdx - 1 + items.length) % items.length].focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0].focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1].focus();
+      }
+    });
     document.addEventListener(
       "keydown",
       (event) => {
@@ -479,21 +455,21 @@ export class Overlay {
       },
       true,
     );
-    // Close the list menu when clicking anywhere outside our overlay. Events
-    // from the closed shadow root are retargeted to the host.
+    // Close the list menu or settings dialog when clicking anywhere outside
+    // our overlay. Events from the closed shadow root retarget to the host.
     document.addEventListener(
       "pointerdown",
       (event) => {
-        if (!this.menuOpen) return;
+        if (!this.menuOpen && !this.settingsOpen) return;
         if (event.composedPath().includes(this.host)) return;
-        this.closeMenu();
+        if (this.menuOpen) this.closeMenu();
+        if (this.settingsOpen) this.closeSettings();
       },
       true,
     );
 
     this.shadow.append(
       style,
-      this.button,
       this.menu,
       this.panel.root,
       this.notice,
@@ -609,6 +585,7 @@ export class Overlay {
     this.appendQuickActions(body, menuActions, true);
 
     this.menu.append(header, note, body);
+    this.menu.querySelector(".ks-menu-item")?.focus();
   }
 
   actionMenuItem(label, onClick) {
@@ -676,6 +653,7 @@ export class Overlay {
       );
     }
     this.appendQuickActions(this.menu, menuActions, false);
+    this.menu.querySelector(".ks-menu-item")?.focus();
   }
 
   renderMenuLists(lists, menuActions) {
@@ -745,6 +723,7 @@ export class Overlay {
 
     this.appendQuickActions(body, menuActions, false);
     this.menu.append(header, body, localSwitch, foot);
+    this.menu.querySelector(".ks-menu-item")?.focus();
   }
 
   menuItem(label, checked, list) {
@@ -818,9 +797,11 @@ export class Overlay {
       className: "ks-gallery-subfolders",
     });
     const folderPreview = el("div", { className: "ks-preview" });
+    const localSummary = el("summary", null, "Folder & filename templates");
     const localSection = el(
-      "div",
-      { className: "ks-section ks-local-section hidden" },
+      "details",
+      { className: "ks-advanced ks-local-section", open: true },
+      localSummary,
       el(
         "label",
         { className: "ks-field" },
@@ -861,7 +842,7 @@ export class Overlay {
         el("code", null, "{title}"),
         ", ",
         el("code", null, "{index}"),
-        ". On Firefox + Tampermonkey, set Download Mode to ",
+        ". Videos always save here even in Karakeep mode. On Firefox + Tampermonkey, set Download Mode to ",
         el("strong", null, "Browser API"),
         ".",
       ),
@@ -1031,6 +1012,7 @@ export class Overlay {
       {
         className: "ks-panel",
         role: "dialog",
+        "aria-modal": "true",
         "aria-label": "Image saver settings",
       },
       el(
@@ -1049,8 +1031,8 @@ export class Overlay {
         ),
         modeSelect,
       ),
-      localSection,
       karakeepSection,
+      localSection,
       backupSection,
       el("div", { className: "ks-actions" }, submit),
       status,
@@ -1094,8 +1076,11 @@ export class Overlay {
 
     const syncModeView = () => {
       const local = modeSelect.value === "local";
-      localSection.classList.toggle("hidden", !local);
       karakeepSection.classList.toggle("hidden", local);
+      localSection.open = local;
+      localSummary.textContent = local
+        ? "Folder & filename templates"
+        : "Video & local naming templates (optional)";
       submit.textContent = local ? "Save folder settings" : "Save & test";
       syncFolderPreview();
     };
@@ -1142,6 +1127,10 @@ export class Overlay {
     importFileInput.addEventListener("change", () => {
       const file = importFileInput.files?.[0];
       if (!file) return;
+      if (file.size > MAX_BACKUP_FILE_BYTES) {
+        this.setStatus("Backup file is too large (max 2 MB).", "error");
+        return;
+      }
       void file
         .text()
         .then((text) => {
@@ -1230,42 +1219,6 @@ export class Overlay {
     }
   }
 
-  showButton(rect, state, message) {
-    this.mount();
-    this.setState(state, message);
-    this.positionButton(rect);
-    this.button.classList.add("visible");
-    this.button.removeAttribute("aria-hidden");
-    this.button.tabIndex = 0;
-  }
-
-  hideButton() {
-    this.button.classList.remove("visible");
-    this.button.setAttribute("aria-hidden", "true");
-    this.button.tabIndex = -1;
-  }
-
-  setButtonVisible(visible) {
-    if (visible) {
-      this.button.classList.add("visible");
-      this.button.removeAttribute("aria-hidden");
-      this.button.tabIndex = 0;
-    } else {
-      this.hideButton();
-    }
-  }
-
-  setState(state, message) {
-    this.button.dataset.state = state;
-    this.button.replaceChildren(createIcon(state));
-    const label = message || TITLES[state];
-    this.button.title = label;
-    this.button.setAttribute("aria-label", label);
-    if (state === "saved" || state === "error") {
-      this.announce(label);
-    }
-  }
-
   announce(message) {
     this.mount();
     this.liveRegion.textContent = message;
@@ -1290,8 +1243,10 @@ export class Overlay {
       window.clearTimeout(this.closeTimer);
       this.closeTimer = undefined;
     }
+    if (!this.settingsOpen) {
+      this.previouslyFocused = document.activeElement;
+    }
     this.mount();
-    this.hideButton();
     this.closeMenu();
     this.settingsOpen = true;
 
@@ -1372,6 +1327,15 @@ export class Overlay {
     this.panel.keyInput.value = "";
     this.panel.headersInput.value = "";
     this.panel.root.classList.remove("visible");
+    const restore = this.previouslyFocused;
+    this.previouslyFocused = null;
+    try {
+      if (restore && typeof restore.focus === "function") {
+        restore.focus();
+      }
+    } catch {
+      // Ignore focus errors if the element was removed from the DOM.
+    }
   }
 
   scheduleCloseSettings(delayMs) {
@@ -1486,6 +1450,9 @@ export class Overlay {
       }
       setDestination(this.handlers.pluginId, {
         mode: "karakeep",
+        folder: folderInput.value,
+        filenameTemplate: filenameTemplateInput.value,
+        gallerySubfolders: gallerySubfoldersCheckbox.checked,
         karakeepListMode: karakeepListModeSelect.value,
         autoTag: autoTagCheckbox.checked,
         syncNativeSave: syncNativeCheckbox.checked,
@@ -1498,20 +1465,5 @@ export class Overlay {
     } finally {
       submit.disabled = false;
     }
-  }
-
-  positionButton(rect) {
-    const maxLeft = window.innerWidth - BUTTON_SIZE - GAP;
-    const maxTop = window.innerHeight - BUTTON_SIZE - GAP;
-    const left = Math.max(
-      GAP,
-      Math.min(rect.right - BUTTON_SIZE - GAP, maxLeft),
-    );
-    const top = Math.max(
-      GAP,
-      Math.min(rect.bottom - BUTTON_SIZE - GAP, maxTop),
-    );
-    this.button.style.left = `${left}px`;
-    this.button.style.top = `${top}px`;
   }
 }
