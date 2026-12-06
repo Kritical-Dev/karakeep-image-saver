@@ -663,5 +663,29 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
     sdUrl,
   ]);
 
+  // Concurrent 401 refreshes share a single /v2/auth/temporary call.
+  clearRedditPostCache();
+  let concurrentTokens = 0;
+  const concurrentFetch = async (url, options = {}) => {
+    if (url === "https://api.redgifs.com/v2/auth/temporary") {
+      concurrentTokens += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { token: `ctok_${concurrentTokens}` };
+    }
+    if (options.headers?.Authorization === "Bearer ctok_1") {
+      const err = new Error("Unauthorized");
+      err.status = 401;
+      throw err;
+    }
+    return { gif: { urls: { hd: hdUrl } } };
+  };
+  const [r1, r2] = await Promise.all([
+    fetchRedgifsMp4Urls("clipone", concurrentFetch),
+    fetchRedgifsMp4Urls("cliptwo", concurrentFetch),
+  ]);
+  assert.deepEqual(r1, [hdUrl]);
+  assert.deepEqual(r2, [hdUrl]);
+  assert.equal(concurrentTokens, 2);
+
   clearRedditPostCache();
 });

@@ -4,6 +4,8 @@
  */
 
 import { isLargeEnough } from "../core/targeting.js";
+import { createTtlDeduper } from "./shared/dedupe.js";
+import { parseSrcset as sharedParseSrcset } from "./shared/srcset.js";
 
 const PIN_CONTAINER =
   '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item]';
@@ -183,25 +185,7 @@ export function pinimgSizeRank(imageUrl) {
 }
 
 /** Parse a `srcset` attribute into its candidate URLs and descriptors. */
-export function parseSrcset(srcset) {
-  if (!srcset) return [];
-
-  return String(srcset)
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : undefined,
-        density: density ? Number(density[1]) : undefined,
-      };
-    })
-    .filter((entry) => Boolean(entry.url));
-}
+export const parseSrcset = sharedParseSrcset;
 
 /**
  * Copies to try for one image, biggest first: the original, then the larger
@@ -603,7 +587,7 @@ export const pinterest = {
 
   observeNativeSave(onNativeSave) {
     let pendingPicker = null;
-    const recentSaves = new Map();
+    const allowSave = createTtlDeduper(NATIVE_SAVE_DEDUPE_MS);
     const activeObservers = new Set();
 
     const emitSave = (img, rawBoardName) => {
@@ -613,15 +597,7 @@ export const pinterest = {
       if (!isPinimgUrl(src)) return;
 
       const dedupeKey = `${normalizePinimgUrl(src)}\0${listName.toLowerCase()}`;
-      const now = Date.now();
-      const prev = recentSaves.get(dedupeKey);
-      if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
-      recentSaves.set(dedupeKey, now);
-      if (recentSaves.size > 40) {
-        for (const [key, ts] of recentSaves) {
-          if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
-        }
-      }
+      if (!allowSave(dedupeKey)) return;
 
       onNativeSave({ img, listName });
     };

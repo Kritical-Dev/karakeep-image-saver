@@ -11,6 +11,7 @@
  */
 
 import { pickTitle } from "../core/naming.js";
+import { createTtlDeduper } from "./shared/dedupe.js";
 import {
   buildSyndicationUrl,
   extractVideosFromReactTree,
@@ -698,7 +699,7 @@ export const x = {
   },
 
   observeNativeSave(onNativeSave) {
-    const recentSaves = new Map();
+    const allowSave = createTtlDeduper(NATIVE_BOOKMARK_DEDUPE_MS);
 
     const onClick = (event) => {
       if (
@@ -733,17 +734,7 @@ export const x = {
         .filter(Boolean)
         .sort()
         .join("|");
-      if (!dedupeKey) return;
-
-      const now = Date.now();
-      const prev = recentSaves.get(dedupeKey);
-      if (prev && now - prev < NATIVE_BOOKMARK_DEDUPE_MS) return;
-      recentSaves.set(dedupeKey, now);
-      if (recentSaves.size > 40) {
-        for (const [key, ts] of recentSaves) {
-          if (now - ts >= NATIVE_BOOKMARK_DEDUPE_MS) recentSaves.delete(key);
-        }
-      }
+      if (!allowSave(dedupeKey)) return;
 
       onNativeSave({
         images,

@@ -5,6 +5,15 @@
  * `/api/v1/media/<id>/info/` fallback.
  */
 
+import {
+  extractFromReactElement,
+  isDomOrWindowObject,
+  isReactElement,
+  safeArrayLength,
+  safeIsArray,
+} from "./shared/react-fiber.js";
+import { parseSrcset } from "./shared/srcset.js";
+
 const INSTAGRAM_HOST = /^(?:(?:www|m)\.)?instagram\.com$/i;
 const FBCDN_MEDIA_HOST =
   /^(?:scontent|video|instagram)(?:[.-][a-z0-9-]+)*\.fbcdn\.net$/i;
@@ -21,11 +30,8 @@ const DEFAULT_IG_APP_ID = "936619743392459";
 const INFO_API_TIMEOUT_MS = 15_000;
 const MAX_INFO_CACHE = 100;
 
-const MAX_FIBER_HOPS = 80;
 const MAX_WALK_DEPTH = 14;
 const MAX_VISITED_OBJECTS = 800;
-const MAX_ARRAY_LENGTH = 200;
-const MAX_HOOK_NODES = 24;
 const MAX_SCRIPTS_TO_SCAN = 120;
 const MAX_SCRIPT_CHARS = 2_000_000;
 
@@ -159,24 +165,7 @@ export function normalizeInstagramMediaUrl(rawUrl) {
 /**
  * Parse a `srcset` attribute into candidate URLs and width/density descriptors.
  */
-export function parseInstagramSrcset(srcset) {
-  if (!srcset) return [];
-  return String(srcset)
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : undefined,
-        density: density ? Number(density[1]) : undefined,
-      };
-    })
-    .filter((entry) => Boolean(entry.url));
-}
+export const parseInstagramSrcset = parseSrcset;
 
 /**
  * Candidate URLs for one Instagram photo, highest resolution first: widest
@@ -274,45 +263,6 @@ export function shortcodeToMediaId(shortcode) {
     id = id * 64n + BigInt(idx);
   }
   return id > 0n ? id.toString() : null;
-}
-
-function safeIsArray(value) {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeArrayLength(arr) {
-  try {
-    const len = Number(arr.length);
-    if (!Number.isFinite(len) || len <= 0) return 0;
-    return Math.min(Math.floor(len), MAX_ARRAY_LENGTH);
-  } catch {
-    return 0;
-  }
-}
-
-function isDomOrWindowObject(value) {
-  try {
-    if (!value || typeof value !== "object") return false;
-    if (typeof value.nodeType === "number") return true;
-    if (value.window === value) return true;
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-function isReactElement(value) {
-  try {
-    return Boolean(
-      value && typeof value === "object" && value.$$typeof != null,
-    );
-  } catch {
-    return true;
-  }
 }
 
 /**
@@ -648,113 +598,14 @@ export function extractInstagramMediaFromObject(
   return walk(root, 0) || fallbackUrls;
 }
 
-function extractFromMemoizedState(state, options) {
-  let cursor = state;
-  for (
-    let i = 0;
-    i < MAX_HOOK_NODES && cursor && typeof cursor === "object";
-    i += 1
-  ) {
-    let hasHookShape = false;
-    let value;
-    let next;
-    try {
-      hasHookShape = "memoizedState" in cursor || "next" in cursor;
-      value = hasHookShape ? cursor.memoizedState : cursor;
-      next = hasHookShape ? cursor.next : null;
-    } catch {
-      break;
-    }
-    if (value && typeof value === "object") {
-      const urls = extractInstagramMediaFromObject(value, options);
-      if (urls.length > 0) return urls;
-    }
-    if (!hasHookShape) break;
-    cursor = next;
-  }
-  return [];
-}
-
 /**
  * Read-only extraction of Instagram photo/video URLs from React's fiber tree
  * attached to a DOM node (Firefox `wrappedJSObject`-safe).
  */
 export function extractInstagramMediaFromReactTree(element, options = {}) {
-  if (!element || typeof element !== "object") return [];
-
-  try {
-    const raw = element.wrappedJSObject || element;
-    const keys = Object.keys(raw);
-
-    const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
-    if (propsKey) {
-      try {
-        const fromProps = extractInstagramMediaFromObject(
-          raw[propsKey],
-          options,
-        );
-        if (fromProps.length > 0) return fromProps;
-      } catch {
-        // Continue to fiber traversal.
-      }
-    }
-
-    const fiberKey = keys.find(
-      (key) =>
-        key.startsWith("__reactFiber$") ||
-        key.startsWith("__reactInternalInstance$"),
-    );
-    if (!fiberKey) return [];
-
-    let cursor;
-    try {
-      cursor = raw[fiberKey];
-    } catch {
-      return [];
-    }
-
-    for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
-      let memoizedProps;
-      let pendingProps;
-      let memoizedState;
-      try {
-        memoizedProps = cursor.memoizedProps;
-        pendingProps = cursor.pendingProps;
-        memoizedState = cursor.memoizedState;
-      } catch {
-        break;
-      }
-
-      const fromMemoized = extractInstagramMediaFromObject(
-        memoizedProps,
-        options,
-      );
-      if (fromMemoized.length > 0) return fromMemoized;
-
-      if (pendingProps && pendingProps !== memoizedProps) {
-        const fromPending = extractInstagramMediaFromObject(
-          pendingProps,
-          options,
-        );
-        if (fromPending.length > 0) return fromPending;
-      }
-
-      if (memoizedState && typeof memoizedState === "object") {
-        const fromState = extractFromMemoizedState(memoizedState, options);
-        if (fromState.length > 0) return fromState;
-      }
-
-      try {
-        cursor = cursor.return;
-      } catch {
-        break;
-      }
-    }
-  } catch {
-    return [];
-  }
-
-  return [];
+  return extractFromReactElement(element, (node) =>
+    extractInstagramMediaFromObject(node, options),
+  );
 }
 
 /**

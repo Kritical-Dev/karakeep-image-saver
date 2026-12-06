@@ -7,6 +7,8 @@
  * zero external binary dependencies.
  */
 
+import { parseSrcset } from "./shared/srcset.js";
+
 const REDDIT_HOST = /^(?:(?:www|old|new|sh|np|m)\.)?reddit\.com$/i;
 const REDGIFS_MEDIA_HOST = /^(?:media|files|thumbs\d*)\.redgifs\.com$/i;
 const ALLOWED_MEDIA_HOSTS = new Set([
@@ -164,16 +166,16 @@ export function extractRedgifsMp4Urls(payload) {
   return urls;
 }
 
-async function getRedgifsGuestToken(fetchJson, { forceRefresh = false } = {}) {
+async function getRedgifsGuestToken(fetchJson, { failedToken } = {}) {
   const now = Date.now();
   if (
-    !forceRefresh &&
     cachedRedgifsToken &&
+    cachedRedgifsToken.value !== failedToken &&
     now < cachedRedgifsToken.expiresAt
   ) {
     return cachedRedgifsToken.value;
   }
-  if (!forceRefresh && inFlightRedgifsToken) {
+  if (inFlightRedgifsToken) {
     return inFlightRedgifsToken;
   }
 
@@ -206,7 +208,8 @@ async function getRedgifsGuestToken(fetchJson, { forceRefresh = false } = {}) {
  * Resolve direct HD/SD MP4 URLs for a RedGIFs ID via the RedGIFs v2 API
  * (`GET /v2/auth/temporary` -> `GET /v2/gifs/<id>`), using the core's
  * allowlisted `fetchJson` (`GM_xmlhttpRequest`, `anonymous: true`).
- * Automatically refreshes the guest token once on HTTP 401.
+ * Automatically refreshes the guest token once on HTTP 401/403 (deduping
+ * concurrent refreshes).
  */
 export async function fetchRedgifsMp4Urls(rawId, fetchJson) {
   if (typeof rawId !== "string" || typeof fetchJson !== "function") return [];
@@ -228,13 +231,14 @@ export async function fetchRedgifsMp4Urls(rawId, fetchJson) {
     });
 
   let payload;
+  let usedToken;
   try {
-    const token = await getRedgifsGuestToken(fetchJson);
-    payload = await queryWithToken(token);
+    usedToken = await getRedgifsGuestToken(fetchJson);
+    payload = await queryWithToken(usedToken);
   } catch (error) {
     if (error?.status === 401 || error?.status === 403) {
       const freshToken = await getRedgifsGuestToken(fetchJson, {
-        forceRefresh: true,
+        failedToken: usedToken,
       });
       payload = await queryWithToken(freshToken);
     } else {
@@ -316,24 +320,7 @@ export function upgradePreviewToIReddIt(rawUrl) {
 }
 
 /** Parse a `srcset` / `data-lazy-srcset` attribute into ranked candidates. */
-export function parseRedditSrcset(srcset) {
-  if (!srcset) return [];
-  return String(srcset)
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : undefined,
-        density: density ? Number(density[1]) : undefined,
-      };
-    })
-    .filter((entry) => Boolean(entry.url));
-}
+export const parseRedditSrcset = parseSrcset;
 
 /**
  * Candidate URLs for one Reddit photo, best quality first:
@@ -489,7 +476,7 @@ export function extractMediaFromRedditPostJson(postData) {
   if (
     domainLower === "redgifs.com" ||
     domainLower.endsWith(".redgifs.com") ||
-    oembedProvider === "RedGIFs"
+    String(oembedProvider).toLowerCase() === "redgifs"
   ) {
     const redgifsId =
       extractRedgifsId(oembedHtml) ||

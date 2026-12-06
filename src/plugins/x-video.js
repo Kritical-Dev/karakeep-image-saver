@@ -8,11 +8,16 @@
  *    via `GM_xmlhttpRequest` if React props don't expose the variants.
  */
 
-const MAX_FIBER_HOPS = 80;
+import {
+  extractFromReactElement,
+  isDomOrWindowObject,
+  isReactElement,
+  safeArrayLength,
+  safeIsArray,
+} from "./shared/react-fiber.js";
+
 const MAX_WALK_DEPTH = 14;
 const MAX_VISITED_OBJECTS = 800;
-const MAX_ARRAY_LENGTH = 200;
-const MAX_HOOK_NODES = 24;
 
 const PRIORITY_KEYS = new Set([
   "variants",
@@ -82,24 +87,6 @@ function isTwimgMp4Url(rawUrl) {
   }
 }
 
-function safeIsArray(value) {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeArrayLength(arr) {
-  try {
-    const len = Number(arr.length);
-    if (!Number.isFinite(len) || len <= 0) return 0;
-    return Math.min(Math.floor(len), MAX_ARRAY_LENGTH);
-  } catch {
-    return 0;
-  }
-}
-
 /**
  * Read MP4 variant entries using only indexed property access (no `.map()`,
  * `for..of`, or spread) so Firefox `wrappedJSObject` page-compartment arrays
@@ -153,27 +140,6 @@ function rankMp4VariantRecords(records) {
  */
 export function selectBestMp4Urls(variants) {
   return rankMp4VariantRecords(extractMp4VariantRecords(variants));
-}
-
-function isDomOrWindowObject(value) {
-  try {
-    if (!value || typeof value !== "object") return false;
-    if (typeof value.nodeType === "number") return true;
-    if (value.window === value) return true;
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-function isReactElement(value) {
-  try {
-    return Boolean(
-      value && typeof value === "object" && value.$$typeof != null,
-    );
-  } catch {
-    return true;
-  }
 }
 
 /**
@@ -279,106 +245,13 @@ export function extractMp4UrlsFromObject(root) {
   return ranked;
 }
 
-function extractVideosFromMemoizedState(state) {
-  let cursor = state;
-  for (
-    let i = 0;
-    i < MAX_HOOK_NODES && cursor && typeof cursor === "object";
-    i += 1
-  ) {
-    let hasHookShape = false;
-    let value;
-    let next;
-    try {
-      hasHookShape = "memoizedState" in cursor || "next" in cursor;
-      value = hasHookShape ? cursor.memoizedState : cursor;
-      next = hasHookShape ? cursor.next : null;
-    } catch {
-      break;
-    }
-    if (value && typeof value === "object") {
-      const urls = extractMp4UrlsFromObject(value);
-      if (urls.length > 0) return urls;
-    }
-    if (!hasHookShape) break;
-    cursor = next;
-  }
-  return [];
-}
-
 /**
  * Read-only extraction of MP4 URLs from React's fiber tree attached to a DOM
  * element (e.g. `<video>`, `[data-testid="videoPlayer"]`, or `<article>`).
  * Uses `wrappedJSObject` on Firefox so no page code or prototypes are modified.
  */
 export function extractVideosFromReactTree(element) {
-  if (!element || typeof element !== "object") return [];
-
-  try {
-    const raw = element.wrappedJSObject || element;
-    const keys = Object.keys(raw);
-
-    const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
-    if (propsKey) {
-      try {
-        const directProps = raw[propsKey];
-        const fromProps = extractMp4UrlsFromObject(directProps);
-        if (fromProps.length > 0) return fromProps;
-      } catch {
-        // Continue to fiber walk below.
-      }
-    }
-
-    const fiberKey = keys.find(
-      (key) =>
-        key.startsWith("__reactFiber$") ||
-        key.startsWith("__reactInternalInstance$"),
-    );
-    if (!fiberKey) return [];
-
-    let cursor;
-    try {
-      cursor = raw[fiberKey];
-    } catch {
-      return [];
-    }
-
-    for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
-      let memoizedProps;
-      let pendingProps;
-      let memoizedState;
-      try {
-        memoizedProps = cursor.memoizedProps;
-        pendingProps = cursor.pendingProps;
-        memoizedState = cursor.memoizedState;
-      } catch {
-        break;
-      }
-
-      const fromMemoized = extractMp4UrlsFromObject(memoizedProps);
-      if (fromMemoized.length > 0) return fromMemoized;
-
-      if (pendingProps && pendingProps !== memoizedProps) {
-        const fromPending = extractMp4UrlsFromObject(pendingProps);
-        if (fromPending.length > 0) return fromPending;
-      }
-
-      if (memoizedState && typeof memoizedState === "object") {
-        const fromState = extractVideosFromMemoizedState(memoizedState);
-        if (fromState.length > 0) return fromState;
-      }
-
-      try {
-        cursor = cursor.return;
-      } catch {
-        break;
-      }
-    }
-  } catch {
-    return [];
-  }
-
-  return [];
+  return extractFromReactElement(element, extractMp4UrlsFromObject);
 }
 
 function collectMediaVideos(mediaList, tweetId) {
