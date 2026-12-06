@@ -2,6 +2,45 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.12.1 — 2026-12-05
+
+### Added
+- **Direct RedGIFs MP4 support on Reddit (zero `ffmpeg.wasm`):** Detects RedGIFs embeds (`<shreddit-embed providername="RedGIFs">`, `<iframe>`, `redgifs.com/watch/<id>` links) on both Shreddit and Old Reddit and resolves direct HD/SD `.mp4` streams via RedGIFs' public guest v2 API (`GET /v2/auth/temporary` → `GET /v2/gifs/<id>`, using anonymous `GM_xmlhttpRequest`, in-memory guest token caching with automatic 401 refresh, and strict `media|files|thumbs*.redgifs.com` allowlist).
+
+## 0.12.0 — 2026-12-05
+
+### Added
+- **Normalized folder & filename templates (all sites):** Local folder paths and optional filenames now support `{site}`, `{collection}` (`{subreddit}` / `{board}`), `{author}` (`{username}`), `{date}`, `{id}`, `{title}`, and `{index}` tokens with live Settings preview, Unicode `\p{Cf}` format-character stripping, and an optional **"Put multi-item posts in subfolders"** toggle.
+- **Unified right-click menu (all sites):** Displays the site's auto-created default list (e.g. `📷 Instagram (default)`, `🤖 Reddit (default)`) as checked even before first save, plus quick actions in both Karakeep and Local modes: **Open full-res in new tab**, **Force re-save / re-download**, and **Save all slides in post** (for Instagram carousels).
+- **Unified Karakeep organization & auto-tagging:** Per-site list routing between **Site default list** and **Collection list** (board / subreddit / `@handle`, auto-created as needed), plus an optional **Auto-tag bookmarks** toggle (`POST /api/v1/bookmarks/:id/tags`).
+- **Batch save & JSON backup/restore:** Added Tampermonkey menu command **Karakeep: save all visible posts on page** (run again to cancel) and Settings **Export / Import backup (JSON)** for per-site settings and saved-item history (strictly excluding API keys and custom headers).
+
+## 0.11.1 — 2026-12-05
+
+### Fixed
+- **Reddit feed card click interception:** Positioned the inline Save button host (`position: relative; z-index: 5`) and swallowed pointer/click events on the host element so clicking the Save button on Reddit's main feed sits above `<shreddit-post>`'s stretched `<a slot="full-post-link">` overlay instead of opening the post.
+
+## 0.11.0 — 2026-12-05
+
+### Added
+- **Reddit plugin (`src/plugins/reddit.js`, `src/plugins/reddit-media.js`):** Injects an inline Save button into Shreddit (`www.reddit.com`, `sh.reddit.com`, `new.reddit.com` — inside `<shreddit-post>`'s open Shadow DOM action row) and Old Reddit (`old.reddit.com` — inside `ul.flat-list.buttons`).
+  - Single images and multi-image `gallery-carousel` posts save to Karakeep list **`Reddit`** (`🤖`, auto-created if missing) or local `Downloads/reddit/`, upgrading `preview.redd.it` URLs (including `-v0-` gallery previews) to full-resolution `i.redd.it` originals with `srcset`/`data-lazy-srcset` fallback and unified dedupe keys.
+  - Reddit-hosted videos and GIFs always download locally as `.mp4`, preferring Shreddit's muxed `packaged-media-json` MP4s (`packaged-media.redd.it`, with audio) before falling back to direct `<video>` sources (light and shadow DOM) and same-origin `/comments/<id>/.json?raw_json=1` (with crosspost unwrapping, 15s timeout, in-flight deduplication, and bounded cache).
+  - **Reddit native Save sync:** Clicking Reddit's native **Save** control (Shreddit overflow menu via `composedPath()` or Old Reddit `.link-save-button`) mirrors photo/gallery posts to Karakeep list **`Reddit`** (ignoring `Unsave` and video posts; toggleable in **Karakeep: settings**).
+
+## 0.10.0 — 2026-12-05
+
+### Added
+- **Instagram plugin (`src/plugins/instagram.js`, `src/plugins/instagram-media.js`):** Injects an inline Save button into Instagram feed posts, carousels (tracking the active slide), lightbox modals, post detail views, multi-card `/reels/` feeds, and `/stories/` views.
+  - Photos save to Karakeep list **`Instagram`** (`📷`, auto-created if missing) or local `Downloads/instagram/`, selecting the widest `srcset` copy and collapsing rotating CDN hosts/expiring signatures for reliable deduplication.
+  - Videos, Reels, and video Stories always download locally as highest-resolution `.mp4` via zero-monkey-patch layered extraction: direct `<video>` URLs → Firefox `wrappedJSObject`-safe React fiber/hook inspection → embedded `<script type="application/json">` Relay JSON scanning → same-origin `/api/v1/media/<id>/info/` fallback (with 15s timeout, in-flight deduplication, and bounded normalized cache).
+  - **Instagram native Save sync:** Clicking Instagram's native **Save** bookmark button on a photo post or carousel slide mirrors the photo to Karakeep list **`Instagram`** (ignoring unsaving/`Remove`, video slides, and form submit buttons; toggleable in **Karakeep: settings**).
+
+## 0.9.1 — 2026-12-05
+
+### Fixed
+- **X video `"Couldn't find a downloadable video stream"` error on Firefox:** Replaced `.map()` / iterator / spread calls on page-compartment `wrappedJSObject` arrays in `x-video.js` with plain indexed reads so Firefox's Xray sandbox never throws `Permission denied` while inspecting React props; continued walking `__reactFiber$` when `__reactProps$` is also present on React 18 DOM nodes; inspected React hook `memoizedState` and nested `<video>` / `[data-testid="videoPlayer"]` descendants; increased fiber/object scan budgets with media-key prioritization; and isolated X metadata fallback errors from Karakeep API/auth error mapping.
+
 ## 0.9.0 — 2026-12-05
 
 ### Added

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.9.0
+// @version      0.12.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -18,7 +18,15 @@
 // @match        https://*.pinterest.fr/*
 // @match        https://*.twitter.com/*
 // @match        https://*.x.com/*
+// @match        https://instagram.com/*
+// @match        https://m.instagram.com/*
+// @match        https://new.reddit.com/*
+// @match        https://old.reddit.com/*
+// @match        https://reddit.com/*
+// @match        https://sh.reddit.com/*
 // @match        https://twitter.com/*
+// @match        https://www.instagram.com/*
+// @match        https://www.reddit.com/*
 // @match        https://x.com/*
 // @include      /^https:\/\/(www\.)?pinterest\.[a-z]{2,3}(\.[a-z]{2})?\//
 // @grant        GM_getValue
@@ -33,6 +41,1445 @@
 "use strict";
 
 (() => {
+  // src/core/naming.js
+  var MAX_TITLE_LENGTH = 200;
+  var NOISE_TITLES = /* @__PURE__ */ new Set([
+    "image",
+    "images",
+    "photo",
+    "photos",
+    "picture",
+    "pictures",
+    "saved",
+    "untitled"
+  ]);
+  var MEDIA_EXTENSIONS = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4"
+  };
+  function cleanTitle(raw, pluginClean) {
+    if (!raw) return "";
+    let title = String(raw).replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]+/gu, "").trim();
+    if (typeof pluginClean === "function") {
+      title = String(pluginClean(title) ?? "").replace(/\s+/g, " ").trim();
+    }
+    title = title.replace(/^(?:image of|photo of|picture of)\s*:?\s*/i, "");
+    return title.slice(0, MAX_TITLE_LENGTH).trim();
+  }
+  function pickTitle(candidates, fallbackPrefix, optionsOrNow) {
+    const options = optionsOrNow instanceof Date ? { now: optionsOrNow } : optionsOrNow ?? {};
+    const extraNoise = Array.isArray(options.noiseTitles) ? new Set(options.noiseTitles.map((entry) => String(entry).toLowerCase())) : null;
+    for (const candidate of candidates) {
+      const title = cleanTitle(candidate, options.cleanTitle);
+      const lower = title.toLowerCase();
+      if (title.length >= 3 && !NOISE_TITLES.has(lower) && !extraNoise?.has(lower)) {
+        return title;
+      }
+    }
+    return `${fallbackPrefix} image ${formatTimestamp(options.now || /* @__PURE__ */ new Date())}`;
+  }
+  function slugify(title, maxLength) {
+    return String(title).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, maxLength || 80).replace(/-$/, "");
+  }
+  function extensionForContentType(contentType) {
+    return MEDIA_EXTENSIONS[contentType] || ".jpg";
+  }
+  function disambiguateTitles(titles) {
+    if (titles.length <= 1) return titles;
+    const counts = /* @__PURE__ */ new Map();
+    for (const title of titles) {
+      counts.set(title, (counts.get(title) || 0) + 1);
+    }
+    const seen = /* @__PURE__ */ new Map();
+    return titles.map((title) => {
+      const total = counts.get(title) || 1;
+      if (total <= 1) return title;
+      const index = (seen.get(title) || 0) + 1;
+      seen.set(title, index);
+      return `${title} (${index}/${total})`;
+    });
+  }
+  function buildFileName(title, contentType, fallbackBase = "image") {
+    const raw = String(title ?? "");
+    const indexMatch = /\s*\((\d+)\/(\d+)\)\s*$/.exec(raw);
+    const suffix = indexMatch ? `-${indexMatch[1]}-of-${indexMatch[2]}` : "";
+    const baseTitle = indexMatch ? raw.slice(0, indexMatch.index) : raw;
+    const maxBase = Math.max(1, 80 - suffix.length);
+    const baseSlug = slugify(baseTitle, maxBase) || fallbackBase;
+    return `${baseSlug}${suffix}${extensionForContentType(contentType)}`;
+  }
+  function formatTimestamp(date) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  function formatIsoDate(date = /* @__PURE__ */ new Date()) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+  function cleanTokenSegment(raw, maxLength = 64) {
+    if (raw === void 0 || raw === null) return "";
+    return String(raw).replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]+/gu, "").replace(/[<>:"|?*\\/]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "").slice(0, maxLength).trim();
+  }
+  function renderPathTemplate(template, context = {}, { allowSlashes = false, maxLength = 80 } = {}) {
+    if (typeof template !== "string" || !template.trim()) return "";
+    const collection = cleanTokenSegment(context.collection);
+    const author = cleanTokenSegment(context.author);
+    const values = {
+      site: slugify(context.site || "", 32),
+      collection,
+      subreddit: collection,
+      board: collection,
+      author,
+      username: author,
+      date: cleanTokenSegment(context.date || formatIsoDate(), 20),
+      id: cleanTokenSegment(context.id, 48),
+      title: slugify(context.title || "", 60),
+      index: typeof context.index === "number" && context.index > 0 ? String(context.index) : ""
+    };
+    const replaced = template.replace(/\{([a-z_]+)\}/gi, (_match, rawKey) => {
+      const key = String(rawKey).toLowerCase();
+      return Object.hasOwn(values, key) ? values[key] : "";
+    });
+    if (allowSlashes) {
+      return replaced.replace(/\\/g, "/").split("/").map(
+        (segment) => segment.replace(/[<>:"|?*\p{Cc}\p{Cf}]+/gu, "").replace(/\s+/g, " ").replace(/^[-_\s.]+|[-_\s.]+$/g, "").slice(0, 64)
+      ).filter(
+        (segment) => segment.length > 0 && segment !== "." && segment !== ".."
+      ).join("/");
+    }
+    return replaced.replace(/[<>:"|?*\\/\p{Cc}\p{Cf}]+/gu, "-").replace(/\s+/g, "-").replace(/-{2,}/g, "-").replace(/_{2,}/g, "_").replace(/^[-_.]+|[-_.]+$/g, "").slice(0, maxLength).replace(/[-_.]+$/, "");
+  }
+  function buildAutoTags(meta) {
+    if (!meta || typeof meta !== "object") return [];
+    const raw = [meta.site, meta.collection, meta.author];
+    const seen = /* @__PURE__ */ new Set();
+    const tags = [];
+    for (const entry of raw) {
+      if (typeof entry !== "string") continue;
+      const cleaned = entry.replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]+/gu, "").replace(/^[@#]+/, "").trim().slice(0, 40);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tags.push(cleaned);
+      if (tags.length >= 6) break;
+    }
+    return tags;
+  }
+
+  // src/plugins/instagram-media.js
+  var INSTAGRAM_HOST = /^(?:(?:www|m)\.)?instagram\.com$/i;
+  var FBCDN_MEDIA_HOST = /^(?:scontent|video|instagram)(?:[.-][a-z0-9-]+)*\.fbcdn\.net$/i;
+  var SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var SHORTCODE_PATTERN = /^[A-Za-z0-9_-]{1,39}$/;
+  var POST_PATH = /^\/(?:([A-Za-z0-9._]+)\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/;
+  var STORY_PATH = /^\/stories\/([A-Za-z0-9._]+)(?:\/(\d+))?\/?$/;
+  var HIGHLIGHT_PATH = /^\/stories\/highlights\/(\d+)/;
+  var METADATA_INFO_PATH = /^\/api\/v1\/media\/\d+\/info\/$/;
+  var DEFAULT_IG_APP_ID = "936619743392459";
+  var INFO_API_TIMEOUT_MS = 15e3;
+  var MAX_INFO_CACHE = 100;
+  var MAX_FIBER_HOPS = 80;
+  var MAX_WALK_DEPTH = 14;
+  var MAX_VISITED_OBJECTS = 800;
+  var MAX_ARRAY_LENGTH = 200;
+  var MAX_HOOK_NODES = 24;
+  var MAX_SCRIPTS_TO_SCAN = 120;
+  var MAX_SCRIPT_CHARS = 2e6;
+  var PRIORITY_KEYS = /* @__PURE__ */ new Set([
+    "video_versions",
+    "image_versions2",
+    "carousel_media",
+    "candidates",
+    "video_url",
+    "display_url",
+    "media",
+    "items",
+    "node",
+    "edges",
+    "reels_media",
+    "post",
+    "item",
+    "data",
+    "props",
+    "value"
+  ]);
+  var SKIP_KEYS = /* @__PURE__ */ new Set([
+    "children",
+    "_owner",
+    "_store",
+    "_debugOwner",
+    "_debugSource",
+    "stateNode",
+    "return",
+    "alternate",
+    "sibling",
+    "child",
+    "ref",
+    "baseQueue",
+    "queue",
+    "deps",
+    "user",
+    "owner",
+    "caption",
+    "comments",
+    "likers"
+  ]);
+  var mediaInfoCache = /* @__PURE__ */ new Map();
+  var inFlightInfoRequests = /* @__PURE__ */ new Map();
+  function isInstagramHost(hostname) {
+    return typeof hostname === "string" && INSTAGRAM_HOST.test(hostname);
+  }
+  function isAllowedInstagramMetadataUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const url = new URL(rawUrl);
+      return url.protocol === "https:" && !url.username && !url.password && isInstagramHost(url.hostname) && METADATA_INFO_PATH.test(url.pathname);
+    } catch {
+      return false;
+    }
+  }
+  function isInstagramMediaUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:") return false;
+      if (url.username || url.password) return false;
+      const host = url.hostname.toLowerCase();
+      if (host === "static.cdninstagram.com" || host === "i.cdninstagram.com") {
+        return false;
+      }
+      if (host.endsWith(".cdninstagram.com")) {
+        return host.length > ".cdninstagram.com".length;
+      }
+      return FBCDN_MEDIA_HOST.test(host);
+    } catch {
+      return false;
+    }
+  }
+  function normalizeInstagramMediaUrl(rawUrl) {
+    if (!isInstagramMediaUrl(rawUrl)) return rawUrl;
+    try {
+      const url = new URL(rawUrl);
+      const segments = url.pathname.split("/").filter(Boolean);
+      const last = segments.at(-1) || "";
+      const dot = last.lastIndexOf(".");
+      const stem = dot > 0 ? last.slice(0, dot) : last;
+      return stem ? `ig:media/${stem}` : rawUrl;
+    } catch {
+      return rawUrl;
+    }
+  }
+  function parseInstagramSrcset(srcset) {
+    if (!srcset) return [];
+    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+      const [url, descriptor] = part.split(/\s+/);
+      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
+      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
+      return {
+        url,
+        width: width ? Number(width[1]) : void 0,
+        density: density ? Number(density[1]) : void 0
+      };
+    }).filter((entry) => Boolean(entry.url));
+  }
+  function instagramImageCandidates(imageUrl, srcset) {
+    const entries = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (url, rank) => {
+      if (!isInstagramMediaUrl(url) || seen.has(url)) return;
+      seen.add(url);
+      entries.push({ url, rank: rank ?? 0 });
+    };
+    for (const candidate of parseInstagramSrcset(srcset)) {
+      add(candidate.url, candidate.width ?? candidate.density ?? 0);
+    }
+    add(imageUrl, 0);
+    return entries.sort((a, b) => b.rank - a.rank).map((entry) => entry.url);
+  }
+  function parseInstagramPostUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return null;
+    try {
+      const url = new URL(rawUrl, "https://www.instagram.com");
+      if (!isInstagramHost(url.hostname)) return null;
+      const highlight = HIGHLIGHT_PATH.exec(url.pathname);
+      if (highlight) {
+        return {
+          kind: "highlight",
+          handle: void 0,
+          shortcode: void 0,
+          mediaId: highlight[1],
+          canonicalUrl: `https://www.instagram.com/stories/highlights/${highlight[1]}/`
+        };
+      }
+      const story = STORY_PATH.exec(url.pathname);
+      if (story && story[1].toLowerCase() !== "highlights") {
+        const mediaId = story[2] || void 0;
+        return {
+          kind: "story",
+          handle: story[1],
+          shortcode: void 0,
+          mediaId,
+          canonicalUrl: mediaId ? `https://www.instagram.com/stories/${story[1]}/${mediaId}/` : `https://www.instagram.com/stories/${story[1]}/`
+        };
+      }
+      const post = POST_PATH.exec(url.pathname);
+      if (post) {
+        const handle = post[1] || void 0;
+        const type = post[2] === "reels" ? "reel" : post[2];
+        const shortcode = post[3];
+        return {
+          kind: type,
+          handle,
+          shortcode,
+          mediaId: shortcodeToMediaId(shortcode) || void 0,
+          canonicalUrl: `https://www.instagram.com/${type}/${shortcode}/`
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  function shortcodeToMediaId(shortcode) {
+    if (typeof shortcode !== "string" || !shortcode || shortcode.length > 11 || !SHORTCODE_PATTERN.test(shortcode)) {
+      return null;
+    }
+    let id = 0n;
+    for (let i = 0; i < shortcode.length; i += 1) {
+      const idx = SHORTCODE_ALPHABET.indexOf(shortcode[i]);
+      if (idx === -1) return null;
+      id = id * 64n + BigInt(idx);
+    }
+    return id > 0n ? id.toString() : null;
+  }
+  function safeIsArray(value) {
+    try {
+      return Array.isArray(value);
+    } catch {
+      return false;
+    }
+  }
+  function safeArrayLength(arr) {
+    try {
+      const len = Number(arr.length);
+      if (!Number.isFinite(len) || len <= 0) return 0;
+      return Math.min(Math.floor(len), MAX_ARRAY_LENGTH);
+    } catch {
+      return 0;
+    }
+  }
+  function isDomOrWindowObject(value) {
+    try {
+      if (!value || typeof value !== "object") return false;
+      if (typeof value.nodeType === "number") return true;
+      if (value.window === value) return true;
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  function isReactElement(value) {
+    try {
+      return Boolean(
+        value && typeof value === "object" && value.$$typeof != null
+      );
+    } catch {
+      return true;
+    }
+  }
+  function selectBestVersionUrls(versions) {
+    if (!safeIsArray(versions)) return [];
+    const len = safeArrayLength(versions);
+    const records = [];
+    for (let i = 0; i < len; i += 1) {
+      try {
+        const entry = versions[i];
+        if (!entry || typeof entry !== "object") continue;
+        const url = typeof entry.url === "string" ? entry.url : "";
+        if (!isInstagramMediaUrl(url)) continue;
+        const width = Number(entry.width) || 0;
+        const height = Number(entry.height) || 0;
+        const area = width > 0 && height > 0 ? width * height : width || height;
+        records.push({ url, area, order: i });
+      } catch {
+      }
+    }
+    records.sort((a, b) => b.area - a.area || a.order - b.order);
+    const seen = /* @__PURE__ */ new Set();
+    const urls = [];
+    for (const record of records) {
+      if (seen.has(record.url)) continue;
+      seen.add(record.url);
+      urls.push(record.url);
+    }
+    return urls;
+  }
+  function extractMediaFromInstagramNode(node, mediaIndex) {
+    if (!node || typeof node !== "object") return null;
+    try {
+      const carousel = node.carousel_media;
+      if (safeIsArray(carousel)) {
+        const len = safeArrayLength(carousel);
+        if (len > 0) {
+          const idx = typeof mediaIndex === "number" && mediaIndex >= 0 && mediaIndex < len ? mediaIndex : 0;
+          const slide = carousel[idx];
+          const extracted = extractSingleMediaItem(slide);
+          if (extracted) return extracted;
+        }
+      }
+    } catch {
+    }
+    return extractSingleMediaItem(node);
+  }
+  function extractSingleMediaItem(item) {
+    if (!item || typeof item !== "object") return null;
+    try {
+      const videoUrls = selectBestVersionUrls(item.video_versions);
+      if (videoUrls.length > 0) {
+        return { type: "video", urls: videoUrls };
+      }
+    } catch {
+    }
+    try {
+      const directVideo = item.video_url;
+      if (typeof directVideo === "string" && isInstagramMediaUrl(directVideo)) {
+        return { type: "video", urls: [directVideo] };
+      }
+    } catch {
+    }
+    try {
+      const imageUrls = selectBestVersionUrls(item.image_versions2?.candidates);
+      if (imageUrls.length > 0) {
+        return { type: "image", urls: imageUrls };
+      }
+    } catch {
+    }
+    try {
+      const displayUrl = item.display_url;
+      if (typeof displayUrl === "string" && isInstagramMediaUrl(displayUrl)) {
+        return { type: "image", urls: [displayUrl] };
+      }
+    } catch {
+    }
+    return null;
+  }
+  function normalizeInstagramMediaRecord(node) {
+    if (!node || typeof node !== "object") return null;
+    const carousel = [];
+    try {
+      const rawCarousel = node.carousel_media;
+      if (safeIsArray(rawCarousel)) {
+        const len = safeArrayLength(rawCarousel);
+        for (let i = 0; i < len; i += 1) {
+          const extracted = extractSingleMediaItem(rawCarousel[i]);
+          if (extracted) carousel.push(extracted);
+        }
+      }
+    } catch {
+    }
+    const single = extractSingleMediaItem(node);
+    if (carousel.length === 0 && !single) return null;
+    return { single, carousel };
+  }
+  function pickFromNormalizedRecord(record, mediaIndex) {
+    if (!record) return null;
+    if (record.carousel.length > 0) {
+      const idx = typeof mediaIndex === "number" && mediaIndex >= 0 && mediaIndex < record.carousel.length ? mediaIndex : 0;
+      return record.carousel[idx] || record.single;
+    }
+    return record.single;
+  }
+  function matchesTargetIdentity(node, { shortcode, mediaId, handle }) {
+    if (!shortcode && !mediaId && !handle) return true;
+    try {
+      const code = typeof node.code === "string" ? node.code : "";
+      if (shortcode && code && code === shortcode) return true;
+      const pk = typeof node.pk === "string" || typeof node.pk === "number" ? String(node.pk) : "";
+      const id = typeof node.id === "string" || typeof node.id === "number" ? String(node.id).split("_")[0] : "";
+      if (mediaId && (pk === mediaId || id === mediaId)) return true;
+      const username = typeof node.user?.username === "string" ? node.user.username.toLowerCase() : "";
+      if (handle && !shortcode && !mediaId && username === handle.toLowerCase()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+  function hasAnyIdentity(node) {
+    try {
+      return Boolean(
+        typeof node.code === "string" || typeof node.pk === "string" || typeof node.pk === "number" || typeof node.id === "string" || typeof node.id === "number"
+      );
+    } catch {
+      return false;
+    }
+  }
+  function extractInstagramMediaFromObject(root, {
+    shortcode,
+    mediaId,
+    handle,
+    mediaIndex = 0,
+    preferType,
+    allowUnkeyedFallback = true
+  } = {}) {
+    if (!root || typeof root !== "object") return [];
+    const visited = /* @__PURE__ */ new WeakSet();
+    let count = 0;
+    let fallbackUrls = [];
+    function walk(node, depth) {
+      if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH || count >= MAX_VISITED_OBJECTS) {
+        return null;
+      }
+      if (isDomOrWindowObject(node)) return null;
+      if (depth > 0 && isReactElement(node)) return null;
+      try {
+        if (visited.has(node)) return null;
+        visited.add(node);
+      } catch {
+        return null;
+      }
+      count += 1;
+      if (safeIsArray(node)) {
+        const len = safeArrayLength(node);
+        for (let i = 0; i < len && count < MAX_VISITED_OBJECTS; i += 1) {
+          let item;
+          try {
+            item = node[i];
+          } catch {
+            continue;
+          }
+          if (item && typeof item === "object") {
+            const hit = walk(item, depth + 1);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      }
+      if (handle && !shortcode && !mediaId) {
+        try {
+          const username = typeof node.user?.username === "string" ? node.user.username.toLowerCase() : "";
+          if (username === handle.toLowerCase() && safeIsArray(node.items)) {
+            const len = safeArrayLength(node.items);
+            const idx = mediaIndex >= 0 && mediaIndex < len ? mediaIndex : 0;
+            const storyItem = extractSingleMediaItem(node.items[idx]);
+            if (storyItem && (!preferType || storyItem.type === preferType)) {
+              return storyItem.urls;
+            }
+          }
+        } catch {
+        }
+      }
+      const extracted = extractMediaFromInstagramNode(node, mediaIndex);
+      if (extracted && (!preferType || extracted.type === preferType)) {
+        const identityMatch = matchesTargetIdentity(node, {
+          shortcode,
+          mediaId,
+          handle
+        });
+        if (identityMatch) {
+          return extracted.urls;
+        }
+        if (allowUnkeyedFallback && !hasAnyIdentity(node) && fallbackUrls.length === 0) {
+          fallbackUrls = extracted.urls;
+        }
+      }
+      let keys;
+      try {
+        keys = Object.keys(node);
+      } catch {
+        return null;
+      }
+      const checkKey = (key) => {
+        if (SKIP_KEYS.has(key) || count >= MAX_VISITED_OBJECTS) return null;
+        let value;
+        try {
+          value = node[key];
+        } catch {
+          return null;
+        }
+        if (value && typeof value === "object") {
+          return walk(value, depth + 1);
+        }
+        return null;
+      };
+      for (const key of keys) {
+        if (PRIORITY_KEYS.has(key)) {
+          const hit = checkKey(key);
+          if (hit) return hit;
+        }
+      }
+      for (const key of keys) {
+        if (!PRIORITY_KEYS.has(key)) {
+          const hit = checkKey(key);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+    return walk(root, 0) || fallbackUrls;
+  }
+  function extractFromMemoizedState(state, options) {
+    let cursor = state;
+    for (let i = 0; i < MAX_HOOK_NODES && cursor && typeof cursor === "object"; i += 1) {
+      let hasHookShape = false;
+      let value;
+      let next;
+      try {
+        hasHookShape = "memoizedState" in cursor || "next" in cursor;
+        value = hasHookShape ? cursor.memoizedState : cursor;
+        next = hasHookShape ? cursor.next : null;
+      } catch {
+        break;
+      }
+      if (value && typeof value === "object") {
+        const urls = extractInstagramMediaFromObject(value, options);
+        if (urls.length > 0) return urls;
+      }
+      if (!hasHookShape) break;
+      cursor = next;
+    }
+    return [];
+  }
+  function extractInstagramMediaFromReactTree(element, options = {}) {
+    if (!element || typeof element !== "object") return [];
+    try {
+      const raw = element.wrappedJSObject || element;
+      const keys = Object.keys(raw);
+      const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
+      if (propsKey) {
+        try {
+          const fromProps = extractInstagramMediaFromObject(
+            raw[propsKey],
+            options
+          );
+          if (fromProps.length > 0) return fromProps;
+        } catch {
+        }
+      }
+      const fiberKey = keys.find(
+        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")
+      );
+      if (!fiberKey) return [];
+      let cursor;
+      try {
+        cursor = raw[fiberKey];
+      } catch {
+        return [];
+      }
+      for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
+        let memoizedProps;
+        let pendingProps;
+        let memoizedState;
+        try {
+          memoizedProps = cursor.memoizedProps;
+          pendingProps = cursor.pendingProps;
+          memoizedState = cursor.memoizedState;
+        } catch {
+          break;
+        }
+        const fromMemoized = extractInstagramMediaFromObject(
+          memoizedProps,
+          options
+        );
+        if (fromMemoized.length > 0) return fromMemoized;
+        if (pendingProps && pendingProps !== memoizedProps) {
+          const fromPending = extractInstagramMediaFromObject(
+            pendingProps,
+            options
+          );
+          if (fromPending.length > 0) return fromPending;
+        }
+        if (memoizedState && typeof memoizedState === "object") {
+          const fromState = extractFromMemoizedState(memoizedState, options);
+          if (fromState.length > 0) return fromState;
+        }
+        try {
+          cursor = cursor.return;
+        } catch {
+          break;
+        }
+      }
+    } catch {
+      return [];
+    }
+    return [];
+  }
+  function extractInstagramMediaFromScripts(scripts, { shortcode, mediaId, handle, mediaIndex = 0, preferType } = {}) {
+    if (!scripts || !shortcode && !mediaId && !handle) return [];
+    const list = Array.from(scripts).slice(0, MAX_SCRIPTS_TO_SCAN);
+    for (const script of list) {
+      try {
+        const type = (script?.getAttribute?.("type") || script?.type || "").trim().toLowerCase();
+        if (type && type !== "application/json") continue;
+        const raw = script?.textContent || script?.text || "";
+        if (!raw || raw.length > MAX_SCRIPT_CHARS) continue;
+        const matchesHint = shortcode && raw.includes(`"${shortcode}"`) || mediaId && raw.includes(mediaId) || handle && !shortcode && !mediaId && raw.includes(`"${handle}"`);
+        if (!matchesHint) continue;
+        if (!raw.includes("video_versions") && !raw.includes("image_versions2") && !raw.includes("video_url") && !raw.includes("carousel_media")) {
+          continue;
+        }
+        const parsed = JSON.parse(raw);
+        const urls = extractInstagramMediaFromObject(parsed, {
+          shortcode,
+          mediaId,
+          handle,
+          mediaIndex,
+          preferType,
+          allowUnkeyedFallback: false
+        });
+        if (urls.length > 0) return urls;
+      } catch {
+      }
+    }
+    return [];
+  }
+  function extractAppIdFromScripts(scripts) {
+    if (!scripts) return DEFAULT_IG_APP_ID;
+    const list = Array.from(scripts).slice(0, MAX_SCRIPTS_TO_SCAN);
+    for (const script of list) {
+      const raw = script?.textContent || script?.text || "";
+      if (!raw || raw.length > MAX_SCRIPT_CHARS) continue;
+      const match = /"X-IG-App-ID"\s*:\s*"(\d+)"/.exec(raw);
+      if (match) return match[1];
+    }
+    return DEFAULT_IG_APP_ID;
+  }
+  async function fetchInstagramMediaInfo(mediaId, {
+    mediaIndex = 0,
+    preferType,
+    fetchImpl = typeof fetch === "function" ? fetch : null,
+    origin = typeof location !== "undefined" ? location.origin : "",
+    scripts = typeof document !== "undefined" ? document.scripts : []
+  } = {}) {
+    if (typeof mediaId !== "string" || !/^\d+$/.test(mediaId)) return [];
+    if (!fetchImpl) return [];
+    let requestUrl;
+    try {
+      const parsedOrigin = new URL(origin);
+      requestUrl = `${parsedOrigin.origin}/api/v1/media/${encodeURIComponent(mediaId)}/info/`;
+    } catch {
+      return [];
+    }
+    if (!isAllowedInstagramMetadataUrl(requestUrl)) return [];
+    let record = mediaInfoCache.get(mediaId);
+    if (!record) {
+      let pending = inFlightInfoRequests.get(mediaId);
+      if (!pending) {
+        const appId = extractAppIdFromScripts(scripts);
+        pending = (async () => {
+          const controller = typeof AbortController === "function" ? new AbortController() : null;
+          const timer = controller && typeof setTimeout === "function" ? setTimeout(() => controller.abort(), INFO_API_TIMEOUT_MS) : void 0;
+          try {
+            const response = await fetchImpl(requestUrl, {
+              method: "GET",
+              credentials: "same-origin",
+              headers: {
+                Accept: "application/json",
+                "X-IG-App-ID": appId,
+                "X-Requested-With": "XMLHttpRequest"
+              },
+              signal: controller?.signal
+            });
+            if (!response?.ok) return null;
+            const payload = await response.json();
+            const rawItem = Array.isArray(payload?.items) ? payload.items[0] : null;
+            const normalized = normalizeInstagramMediaRecord(rawItem);
+            if (!normalized) return null;
+            mediaInfoCache.delete(mediaId);
+            mediaInfoCache.set(mediaId, normalized);
+            if (mediaInfoCache.size > MAX_INFO_CACHE) {
+              const oldestKey = mediaInfoCache.keys().next().value;
+              mediaInfoCache.delete(oldestKey);
+            }
+            return normalized;
+          } catch {
+            return null;
+          } finally {
+            if (timer !== void 0 && typeof clearTimeout === "function") {
+              clearTimeout(timer);
+            }
+            inFlightInfoRequests.delete(mediaId);
+          }
+        })();
+        inFlightInfoRequests.set(mediaId, pending);
+      }
+      record = await pending;
+    }
+    const extracted = pickFromNormalizedRecord(record, mediaIndex);
+    if (!extracted) return [];
+    if (preferType && extracted.type !== preferType) return [];
+    return extracted.urls;
+  }
+
+  // src/plugins/instagram.js
+  var DEFAULT_INSTAGRAM_LIST_NAME = "Instagram";
+  var DEFAULT_INSTAGRAM_LIST_ICON = "\u{1F4F7}";
+  var NATIVE_SAVE_DEDUPE_MS = 3e3;
+  var MIN_MEDIA_DIMENSION = 150;
+  var LIKE_PATH_SELECTOR = 'path[d^="M16.792 3.904"]';
+  var COMMENT_PATH_SELECTOR = 'path[d="M20.656 17.008a9.993 9.993 0 1 0-3.59 3.615L22 22Z"]';
+  var SAVE_OUTLINE_POLYGON = 'polygon[points="20 21 12 13.44 4 21 4 3 20 3 20 21"]';
+  var ACTION_ICON_SELECTOR = [
+    'svg[aria-label="Like"]',
+    'svg[aria-label="Unlike"]',
+    'svg[aria-label="Comment"]',
+    'svg[aria-label="Share"]',
+    'svg[aria-label="Share Post"]',
+    'svg[aria-label="Save"]',
+    'svg[aria-label="Remove"]',
+    LIKE_PATH_SELECTOR,
+    COMMENT_PATH_SELECTOR,
+    SAVE_OUTLINE_POLYGON
+  ].join(", ");
+  var STORY_CONTROL_SELECTOR = [
+    'svg[aria-label="Menu"]',
+    'svg[aria-label="More options"]',
+    'svg[aria-label="Pause"]',
+    'svg[aria-label="Play"]',
+    'svg[aria-label="Audio is muted"]',
+    'svg[aria-label="Toggle audio"]',
+    "svg circle"
+  ].join(", ");
+  var POST_LINK_SELECTOR = 'a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/tv/"]';
+  var AVATAR_ALT_PATTERN = /\b(?:profile picture|avatar)\s*$/i;
+  var SAVE_LABEL_PATTERN = /^save(?:\s+post)?$/i;
+  var REMOVE_SAVE_LABEL_PATTERN = /^(?:remove|unsave)\b/i;
+  function textOf(element) {
+    return element?.textContent?.trim() || void 0;
+  }
+  function cleanInstagramTitle(raw) {
+    if (!raw) return "";
+    return String(raw).replace(/\s*[•|·-]\s*Instagram\s*$/i, "").replace(/^.+?\s+on\s+Instagram\s*:\s*/i, "").replace(/^[""](.+)[""]$/, "$1").trim();
+  }
+  function isEligibleInstagramImage(img) {
+    if (!img || typeof img !== "object") return false;
+    const src = img.currentSrc || img.src || "";
+    if (!isInstagramMediaUrl(src)) return false;
+    if (img.closest?.("header") || img.closest?.("nav")) return false;
+    const alt = (img.alt || img.getAttribute?.("alt") || "").trim();
+    if (alt && AVATAR_ALT_PATTERN.test(alt)) return false;
+    const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+    const width = Math.max(rect?.width || 0, img.naturalWidth || 0);
+    const height = Math.max(rect?.height || 0, img.naturalHeight || 0);
+    if ((width > 0 || height > 0) && width < MIN_MEDIA_DIMENSION && height < MIN_MEDIA_DIMENSION) {
+      return false;
+    }
+    return true;
+  }
+  function getButtonCount(container) {
+    if (!container || typeof container.querySelectorAll !== "function") return 0;
+    return container.querySelectorAll('button, [role="button"]').length;
+  }
+  function unwrapGridActionRow(section, icon) {
+    try {
+      if (typeof getComputedStyle === "function" && getComputedStyle(section).display === "grid") {
+        for (const child of section.children || []) {
+          if (child.contains?.(icon) && getButtonCount(child) >= 2) {
+            return child;
+          }
+        }
+      }
+    } catch {
+    }
+    return section;
+  }
+  function findCompactActionContainer(icon, scope, maxSteps = 8) {
+    if (!icon) return null;
+    const section = icon.closest?.("section");
+    if (section && section !== scope && scope.contains?.(section) && !section.querySelector?.("video") && getButtonCount(section) >= 2) {
+      return unwrapGridActionRow(section, icon);
+    }
+    let cursor = icon.parentElement;
+    for (let step = 0; step < maxSteps && cursor && cursor !== scope; step += 1) {
+      if (cursor.querySelector?.("video")) break;
+      if (getButtonCount(cursor) >= 2) {
+        return cursor;
+      }
+      cursor = cursor.parentElement;
+    }
+    return null;
+  }
+  function findEnclosingReelItem(actionBar, main) {
+    let cursor = actionBar?.parentElement;
+    for (let step = 0; step < 8 && cursor && cursor !== main; step += 1) {
+      if (cursor.querySelector?.("video")) {
+        return cursor;
+      }
+      cursor = cursor.parentElement;
+    }
+    return null;
+  }
+  function findPostActionBar(scope) {
+    if (!scope || typeof scope.querySelector !== "function") return null;
+    const icon = scope.querySelector(ACTION_ICON_SELECTOR);
+    if (!icon) return null;
+    return findCompactActionContainer(icon, scope, 8);
+  }
+  function findStoryActionBar(section) {
+    if (!section || typeof section.querySelector !== "function") return null;
+    const icon = section.querySelector(STORY_CONTROL_SELECTOR);
+    if (!icon) return null;
+    return findCompactActionContainer(icon, section, 6);
+  }
+  function sampleActionIconColor(actionBar) {
+    try {
+      const ref = actionBar.querySelector("svg") || actionBar.querySelector("button");
+      if (ref && typeof getComputedStyle === "function") {
+        return getComputedStyle(ref).color || void 0;
+      }
+    } catch {
+    }
+    return void 0;
+  }
+  function findScopePermalink(scope, { allowLocationFallback = false } = {}) {
+    if (scope && typeof scope.querySelectorAll === "function") {
+      for (const time of scope.querySelectorAll("time")) {
+        const link = time.closest?.("a[href]");
+        if (!link) continue;
+        const parsed = parseInstagramPostUrl(
+          link.getAttribute?.("href") || link.href
+        );
+        if (parsed) return parsed;
+      }
+      for (const link of scope.querySelectorAll(POST_LINK_SELECTOR)) {
+        const parsed = parseInstagramPostUrl(
+          link.getAttribute?.("href") || link.href
+        );
+        if (parsed) return parsed;
+      }
+    }
+    if (allowLocationFallback && typeof location !== "undefined") {
+      return parseInstagramPostUrl(location.href);
+    }
+    return null;
+  }
+  function findScopeHandle(scope, permalink) {
+    if (permalink?.handle) return permalink.handle;
+    if (!scope || typeof scope.querySelectorAll !== "function") return void 0;
+    const header = scope.querySelector?.("header");
+    const links = header?.querySelectorAll?.("a[href]") || [];
+    for (const link of links) {
+      const href = (link.getAttribute?.("href") || "").trim();
+      const match = /^\/([A-Za-z0-9._]+)\/?$/.exec(href);
+      if (!match) continue;
+      const candidate = match[1].toLowerCase();
+      if (candidate === "explore" || candidate === "reels" || candidate === "stories" || candidate === "direct") {
+        continue;
+      }
+      return match[1];
+    }
+    return void 0;
+  }
+  function getScopeTitle(scope, imgAlt, permalink) {
+    const handle = findScopeHandle(scope, permalink);
+    const idPart = permalink?.shortcode || permalink?.mediaId || "";
+    const fallbackHandleTitle = handle && idPart ? `@${handle} ${idPart}` : handle ? `@${handle}` : idPart;
+    const pageTitle = typeof document !== "undefined" ? document.title : "";
+    return pickTitle(
+      [
+        imgAlt,
+        textOf(scope?.querySelector?.("h1")),
+        fallbackHandleTitle || void 0,
+        pageTitle
+      ],
+      "Instagram",
+      { cleanTitle: cleanInstagramTitle, noiseTitles: instagram.noiseTitles }
+    );
+  }
+  function getActiveDotIndex(dots) {
+    const nodes = Array.from(dots || []);
+    if (nodes.length < 2) return -1;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const ariaCurrent = nodes[i]?.getAttribute?.("aria-current") || nodes[i]?.ariaCurrent || "";
+      if (ariaCurrent === "step" || ariaCurrent === "true") {
+        return i;
+      }
+    }
+    const counts = nodes.map((node) => node?.classList?.length ?? 0);
+    const minCount = Math.min(...counts);
+    const activeIndices = [];
+    for (let i = 0; i < counts.length; i += 1) {
+      if (counts[i] === minCount + 1) activeIndices.push(i);
+    }
+    return activeIndices.length === 1 ? activeIndices[0] : -1;
+  }
+  function findMediaSlides(scope) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return [];
+    const slides = [];
+    for (const li of scope.querySelectorAll("ul li")) {
+      const hasVideo = Boolean(li.querySelector?.("video"));
+      const hasImage = Array.from(li.querySelectorAll?.("img") || []).some(
+        isEligibleInstagramImage
+      );
+      if (hasVideo || hasImage) {
+        slides.push(li);
+      }
+    }
+    return slides;
+  }
+  function pickVisibleSlide(slides, scope) {
+    if (slides.length === 0) return null;
+    if (slides.length === 1) {
+      return { node: slides[0], visibleIndex: 0, hasLayout: false };
+    }
+    const scopeRect = typeof scope?.getBoundingClientRect === "function" ? scope.getBoundingClientRect() : null;
+    if (!scopeRect || scopeRect.width <= 0) {
+      return { node: slides[0], visibleIndex: 0, hasLayout: false };
+    }
+    let bestSlide = slides[0];
+    let bestIndex = 0;
+    let bestOverlap = -1;
+    let hasLayout = false;
+    for (let i = 0; i < slides.length; i += 1) {
+      const rect = typeof slides[i].getBoundingClientRect === "function" ? slides[i].getBoundingClientRect() : null;
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      hasLayout = true;
+      const overlap = Math.min(rect.right, scopeRect.right) - Math.max(rect.left, scopeRect.left);
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        bestSlide = slides[i];
+        bestIndex = i;
+      }
+    }
+    return { node: bestSlide, visibleIndex: bestIndex, hasLayout };
+  }
+  function detectActiveSlide(scope, { useUrlIndex = false } = {}) {
+    const slides = findMediaSlides(scope);
+    if (slides.length === 0) {
+      return { slideNode: scope, mediaIndex: 0, isCarousel: false };
+    }
+    let mediaIndex = -1;
+    if (useUrlIndex && typeof location !== "undefined" && location.search) {
+      const rawIdx = new URLSearchParams(location.search).get("img_index");
+      const parsedIdx = Number.parseInt(rawIdx || "", 10);
+      if (Number.isFinite(parsedIdx) && parsedIdx >= 1) {
+        mediaIndex = parsedIdx - 1;
+      }
+    }
+    if (mediaIndex < 0 && typeof scope.querySelector === "function") {
+      const currentDot = scope.querySelector(
+        '[aria-current="step"], [aria-current="true"]'
+      );
+      if (currentDot?.parentElement?.children) {
+        mediaIndex = getActiveDotIndex(currentDot.parentElement.children);
+      }
+    }
+    const visible = pickVisibleSlide(slides, scope);
+    if (mediaIndex < 0) {
+      mediaIndex = visible?.visibleIndex ?? 0;
+    }
+    const slideNode = visible?.hasLayout ? visible.node : slides[mediaIndex] || slides[0];
+    return {
+      slideNode,
+      mediaIndex,
+      isCarousel: slides.length > 1 || mediaIndex > 0
+    };
+  }
+  function findPrimaryImage(scope) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return null;
+    let best = null;
+    let bestArea = -1;
+    for (const img of scope.querySelectorAll("img")) {
+      if (!isEligibleInstagramImage(img)) continue;
+      const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+      const area = Math.max(rect?.width || 0, img.naturalWidth || 0) * Math.max(rect?.height || 0, img.naturalHeight || 0);
+      if (area > bestArea) {
+        bestArea = area;
+        best = img;
+      }
+    }
+    return best;
+  }
+  function collectDirectVideoUrls(scope) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return [];
+    const urls = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (url) => {
+      if (isInstagramMediaUrl(url) && !seen.has(url)) {
+        seen.add(url);
+        urls.push(url);
+      }
+    };
+    for (const video of scope.querySelectorAll("video")) {
+      add(video.currentSrc);
+      add(video.src);
+      add(video.getAttribute?.("src"));
+      for (const source of video.querySelectorAll?.("source") || []) {
+        add(source.src);
+        add(source.getAttribute?.("src"));
+      }
+    }
+    return urls;
+  }
+  function deriveFallbackVideoId(video, directUrls) {
+    const candidates = [
+      ...directUrls,
+      video?.getAttribute?.("poster"),
+      video?.poster
+    ];
+    for (const raw of candidates) {
+      if (typeof raw !== "string" || !raw) continue;
+      try {
+        const segments = new URL(raw).pathname.split("/").filter(Boolean);
+        const last = segments.at(-1);
+        if (last) return `url:${last}`;
+      } catch {
+      }
+    }
+    return null;
+  }
+  function extractIsoDateFromScope(scope) {
+    const raw = scope?.querySelector?.("time[datetime]")?.getAttribute?.("datetime") || "";
+    return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : void 0;
+  }
+  function buildSlideMediaItem(scope, slideNode, mediaIndex, { isCarousel, permalink, sourceUrl, allowVideos, meta }) {
+    const video = slideNode.querySelector?.("video");
+    if (video && allowVideos) {
+      const directUrls = collectDirectVideoUrls(slideNode);
+      const baseId = permalink?.shortcode || permalink?.mediaId || deriveFallbackVideoId(video, directUrls) || (permalink?.kind === "story" && permalink.handle ? `story:${permalink.handle}` : null);
+      if (!baseId) return null;
+      const key = isCarousel || mediaIndex > 0 ? `ig:video/${baseId}_${mediaIndex}` : `ig:video/${baseId}`;
+      const title = getScopeTitle(scope, void 0, permalink);
+      return {
+        type: "video",
+        key,
+        candidates: directUrls,
+        resolveCandidates: async () => {
+          const freshDirect = collectDirectVideoUrls(slideNode);
+          if (freshDirect.length > 0) return freshDirect;
+          const lookup = {
+            shortcode: permalink?.shortcode,
+            mediaId: permalink?.mediaId,
+            handle: permalink?.kind === "story" ? permalink.handle : void 0,
+            mediaIndex,
+            preferType: "video"
+          };
+          for (const node of [video, slideNode, scope]) {
+            if (!node) continue;
+            const fromReact = extractInstagramMediaFromReactTree(node, lookup);
+            if (fromReact.length > 0) return fromReact;
+          }
+          if (typeof document !== "undefined" && document.scripts) {
+            const fromScripts = extractInstagramMediaFromScripts(
+              document.scripts,
+              lookup
+            );
+            if (fromScripts.length > 0) return fromScripts;
+          }
+          if (permalink?.mediaId) {
+            const fromApi = await fetchInstagramMediaInfo(permalink.mediaId, {
+              mediaIndex,
+              preferType: "video"
+            });
+            if (fromApi.length > 0) return fromApi;
+          }
+          return [];
+        },
+        title,
+        sourceUrl,
+        meta
+      };
+    }
+    const img = findPrimaryImage(slideNode);
+    if (!img) return null;
+    const src = img.currentSrc || img.src || "";
+    const candidates = instagramImageCandidates(
+      src,
+      img.getAttribute?.("srcset") || img.srcset
+    );
+    if (candidates.length === 0) return null;
+    return {
+      type: "image",
+      key: normalizeInstagramMediaUrl(src),
+      candidates,
+      title: getScopeTitle(scope, img.alt, permalink),
+      sourceUrl,
+      meta
+    };
+  }
+  function collectScopeMediaItems(scope, { allowVideos = true, allowLocationFallback = false, allSlides = false } = {}) {
+    const permalink = findScopePermalink(scope, { allowLocationFallback });
+    const sourceUrl = permalink?.canonicalUrl || (typeof location !== "undefined" ? location.href : "");
+    const handle = findScopeHandle(scope, permalink);
+    const meta = {
+      site: "instagram",
+      collection: handle,
+      author: handle,
+      id: permalink?.shortcode || permalink?.mediaId,
+      date: extractIsoDateFromScope(scope)
+    };
+    if (allSlides) {
+      const slides = findMediaSlides(scope);
+      if (slides.length > 1) {
+        const seen = /* @__PURE__ */ new Set();
+        const items = [];
+        for (let i = 0; i < slides.length; i += 1) {
+          const item = buildSlideMediaItem(scope, slides[i], i, {
+            isCarousel: true,
+            permalink,
+            sourceUrl,
+            allowVideos,
+            meta
+          });
+          if (!item || seen.has(item.key)) continue;
+          seen.add(item.key);
+          items.push(item);
+        }
+        if (items.length > 0) return items;
+      }
+    }
+    const { slideNode, mediaIndex, isCarousel } = detectActiveSlide(scope, {
+      useUrlIndex: allowLocationFallback
+    });
+    const single = buildSlideMediaItem(scope, slideNode, mediaIndex, {
+      isCarousel,
+      permalink,
+      sourceUrl,
+      allowVideos,
+      meta
+    });
+    return single ? [single] : [];
+  }
+  function collectScopeImages(scope, { allowLocationFallback = false } = {}) {
+    const { slideNode } = detectActiveSlide(scope, {
+      useUrlIndex: allowLocationFallback
+    });
+    const img = findPrimaryImage(slideNode);
+    return img ? [img] : [];
+  }
+  function isNativeSaveClick(target) {
+    const button = target.closest?.('button, [role="button"]');
+    if (!button) return null;
+    if ((button.getAttribute?.("type") || "").toLowerCase() === "submit") {
+      return null;
+    }
+    const svg = button.querySelector?.("svg");
+    if (!svg) return null;
+    const aria = (button.getAttribute?.("aria-label") || "").trim();
+    if (REMOVE_SAVE_LABEL_PATTERN.test(aria)) return null;
+    if (SAVE_LABEL_PATTERN.test(aria)) return button;
+    const svgAria = (svg.getAttribute?.("aria-label") || "").trim();
+    if (REMOVE_SAVE_LABEL_PATTERN.test(svgAria)) return null;
+    if (SAVE_LABEL_PATTERN.test(svgAria)) return button;
+    const polygon = svg.querySelector?.(SAVE_OUTLINE_POLYGON);
+    if (polygon) {
+      const fill = (polygon.getAttribute?.("fill") || "").toLowerCase();
+      if (!fill || fill === "none") return button;
+    }
+    return null;
+  }
+  var instagram = {
+    id: "instagram",
+    label: "Instagram",
+    description: "Add a save button to Instagram posts, reels, and stories (photos to Karakeep or local folder; videos/reels always save locally).",
+    defaultListName: DEFAULT_INSTAGRAM_LIST_NAME,
+    defaultListIcon: DEFAULT_INSTAGRAM_LIST_ICON,
+    nativeSaveSyncLabel: `Also save post photos to Karakeep list "Instagram" when clicking Instagram's Save button`,
+    pageMatches: [
+      "https://www.instagram.com/*",
+      "https://instagram.com/*",
+      "https://m.instagram.com/*"
+    ],
+    imageHosts: ["https://*.cdninstagram.com/*", "https://*.fbcdn.net/*"],
+    matchesHost(hostname) {
+      return isInstagramHost(hostname);
+    },
+    isAllowedImageUrl(mediaUrl) {
+      return isInstagramMediaUrl(mediaUrl);
+    },
+    isAllowedMetadataUrl(url) {
+      return isAllowedInstagramMetadataUrl(url);
+    },
+    isEligibleImage(img) {
+      return isEligibleInstagramImage(img);
+    },
+    findInlineTargets(root, options = {}) {
+      const targets = [];
+      const seenContainers = /* @__PURE__ */ new Set();
+      const pathname = typeof location !== "undefined" ? location.pathname || "" : "";
+      const addTarget = (scope, actionBar, { allowLocationFallback = false, colorOverride, variant = "ghost" } = {}) => {
+        if (!actionBar || seenContainers.has(actionBar)) return;
+        const items = collectScopeMediaItems(scope, {
+          ...options,
+          allowLocationFallback
+        });
+        if (items.length === 0) return;
+        seenContainers.add(actionBar);
+        targets.push({
+          container: actionBar,
+          getImages: () => collectScopeImages(scope, { allowLocationFallback }),
+          getMediaItems: (opts) => collectScopeMediaItems(scope, {
+            ...opts ?? options,
+            allowLocationFallback
+          }),
+          color: colorOverride || sampleActionIconColor(actionBar),
+          variant
+        });
+      };
+      if (pathname.startsWith("/stories/")) {
+        for (const section of root.querySelectorAll("section")) {
+          try {
+            if (!section.querySelector?.("video, img")) continue;
+            const actionBar = findStoryActionBar(section);
+            addTarget(section, actionBar, {
+              allowLocationFallback: true,
+              colorOverride: "#ffffff"
+            });
+          } catch (error) {
+            console.warn("[karakeep] skipped Instagram story during scan", error);
+          }
+        }
+      }
+      for (const dialog of root.querySelectorAll('div[role="dialog"]')) {
+        try {
+          const scope = dialog.querySelector("article") || dialog;
+          const actionBar = findPostActionBar(scope);
+          addTarget(scope, actionBar, { allowLocationFallback: true });
+        } catch (error) {
+          console.warn("[karakeep] skipped Instagram dialog during scan", error);
+        }
+      }
+      for (const article of root.querySelectorAll("article")) {
+        try {
+          const actionBar = findPostActionBar(article);
+          const allowLocationFallback = Boolean(
+            parseInstagramPostUrl(
+              typeof location !== "undefined" ? location.href : ""
+            )
+          );
+          addTarget(article, actionBar, { allowLocationFallback });
+        } catch (error) {
+          console.warn("[karakeep] skipped Instagram article during scan", error);
+        }
+      }
+      if (pathname.startsWith("/reels/")) {
+        const main = root.querySelector?.('main[role="main"], main');
+        if (main && typeof main.querySelectorAll === "function") {
+          for (const icon of main.querySelectorAll(ACTION_ICON_SELECTOR)) {
+            try {
+              const actionBar = findCompactActionContainer(icon, main, 8);
+              if (!actionBar || seenContainers.has(actionBar)) continue;
+              const reelScope = findEnclosingReelItem(actionBar, main) || main;
+              addTarget(reelScope, actionBar, { allowLocationFallback: true });
+            } catch (error) {
+              console.warn(
+                "[karakeep] skipped Instagram reel during scan",
+                error
+              );
+            }
+          }
+        }
+      }
+      if (/^\/(?:[^/]+\/)?(?:p|reel|tv)\//.test(pathname) && targets.length === 0) {
+        const main = root.querySelector?.('main[role="main"], main');
+        if (main) {
+          try {
+            const actionBar = findPostActionBar(main);
+            addTarget(main, actionBar, { allowLocationFallback: true });
+          } catch (error) {
+            console.warn("[karakeep] skipped Instagram main during scan", error);
+          }
+        }
+      }
+      return targets;
+    },
+    getTitleCandidates(img) {
+      const scope = img.closest?.("article") || img.closest?.('div[role="dialog"]') || img.closest?.('main[role="main"]');
+      const permalink = findScopePermalink(scope, {
+        allowLocationFallback: true
+      });
+      const handle = findScopeHandle(scope, permalink);
+      const idPart = permalink?.shortcode || permalink?.mediaId || "";
+      const fallbackHandleTitle = handle && idPart ? `@${handle} ${idPart}` : handle ? `@${handle}` : idPart;
+      return [
+        img.alt,
+        textOf(scope?.querySelector?.("h1")),
+        fallbackHandleTitle || void 0,
+        typeof document !== "undefined" ? document.title : void 0
+      ];
+    },
+    getSourcePageUrl(img) {
+      const scope = img.closest?.("article") || img.closest?.('div[role="dialog"]') || img.closest?.('main[role="main"]');
+      const permalink = findScopePermalink(scope, {
+        allowLocationFallback: true
+      });
+      if (permalink?.canonicalUrl) return permalink.canonicalUrl;
+      return typeof location !== "undefined" ? location.href : "";
+    },
+    getImageCandidates(img) {
+      return instagramImageCandidates(
+        img.currentSrc || img.src || "",
+        img.getAttribute?.("srcset") || img.srcset
+      );
+    },
+    getImageKey(imageUrl) {
+      return normalizeInstagramMediaUrl(imageUrl);
+    },
+    noiseTitles: [
+      "instagram",
+      "photo",
+      "image",
+      "video",
+      "reel",
+      "reels",
+      "story",
+      "stories",
+      "post"
+    ],
+    cleanTitle(raw) {
+      return cleanInstagramTitle(raw);
+    },
+    observeNativeSave(onNativeSave) {
+      const recentSaves = /* @__PURE__ */ new Map();
+      const onClick = (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        const target = event.target;
+        if (!target || target.nodeType !== 1) return;
+        if (target.closest?.("[data-karakeep-inline]")) return;
+        const saveBtn = isNativeSaveClick(target);
+        if (!saveBtn) return;
+        const scope = saveBtn.closest("article") || saveBtn.closest('div[role="dialog"]') || saveBtn.closest('main[role="main"]');
+        if (!scope) return;
+        const allowLocationFallback = Boolean(
+          parseInstagramPostUrl(
+            typeof location !== "undefined" ? location.href : ""
+          )
+        );
+        const images = collectScopeImages(scope, { allowLocationFallback });
+        if (images.length === 0) return;
+        const dedupeKey = images.map(
+          (img) => normalizeInstagramMediaUrl(img.currentSrc || img.src || "")
+        ).filter(Boolean).sort().join("|");
+        if (!dedupeKey) return;
+        const now = Date.now();
+        const prev = recentSaves.get(dedupeKey);
+        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
+        recentSaves.set(dedupeKey, now);
+        if (recentSaves.size > 40) {
+          for (const [key, ts] of recentSaves) {
+            if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
+          }
+        }
+        onNativeSave({
+          images,
+          listName: DEFAULT_INSTAGRAM_LIST_NAME,
+          icon: DEFAULT_INSTAGRAM_LIST_ICON
+        });
+      };
+      document.addEventListener("click", onClick, true);
+      return () => {
+        document.removeEventListener("click", onClick, true);
+      };
+    }
+  };
+
   // src/core/targeting.js
   var MIN_IMAGE_SIZE = 120;
   function containsPoint(element, x2, y) {
@@ -167,7 +1614,7 @@
     "share"
   ]);
   var PENDING_PICKER_TTL_MS = 12e4;
-  var NATIVE_SAVE_DEDUPE_MS = 3e3;
+  var NATIVE_SAVE_DEDUPE_MS2 = 3e3;
   var TOAST_WAIT_MS = 1500;
   var DEFAULT_PINTEREST_LIST_NAME = "Pinterest";
   var PINTEREST_HOST = /(^|\.)pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i;
@@ -185,7 +1632,7 @@
   }
   var PINIMG_SIZE_SEGMENT = /^(?:\d+x\d*|originals)(?:_[A-Za-z0-9]+)?$/i;
   var PINIMG_UPGRADE_SIZES = ["1200x", "736x", "474x"];
-  function textOf(element) {
+  function textOf2(element) {
     return element?.textContent?.trim() || void 0;
   }
   function cleanPinterestTitle(raw) {
@@ -504,11 +1951,11 @@
         img.alt,
         // The pin's own title, scoped to its card. A document-wide lookup would
         // pick up another pin's title in the grid.
-        textOf(container?.querySelector('[data-test-id="pinTitle"]')),
-        isPinPage ? textOf(document.querySelector('[data-test-id="pinTitle"]')) : void 0,
+        textOf2(container?.querySelector('[data-test-id="pinTitle"]')),
+        isPinPage ? textOf2(document.querySelector('[data-test-id="pinTitle"]')) : void 0,
         pinLink?.getAttribute("aria-label"),
         pinLink?.getAttribute("title"),
-        isPinPage ? textOf(document.querySelector("h1")) : void 0,
+        isPinPage ? textOf2(document.querySelector("h1")) : void 0,
         document.title
       ];
     },
@@ -527,6 +1974,19 @@
     getImageKey(imageUrl) {
       return normalizePinimgUrl(imageUrl);
     },
+    getItemMeta(img) {
+      const scope = img?.closest?.(PIN_CONTAINER) || img?.closest?.(CLOSEUP_CONTAINER) || null;
+      const board = mapBoardToListName(
+        findBoardNameInScope(scope) || (typeof location !== "undefined" && location.pathname.startsWith("/pin/") && typeof document !== "undefined" ? findBoardNameInScope(document) : "")
+      );
+      const pinHref = img?.closest?.(PIN_LINK)?.getAttribute?.("href") || scope?.querySelector?.(PIN_LINK)?.getAttribute?.("href") || (typeof location !== "undefined" ? location.pathname : "");
+      const pinMatch = /\/pin\/(\d+)/.exec(pinHref || "");
+      return {
+        site: "pinterest",
+        collection: board && board !== DEFAULT_PINTEREST_LIST_NAME ? board : void 0,
+        id: pinMatch ? pinMatch[1] : void 0
+      };
+    },
     noiseTitles: ["pin", "pinterest"],
     cleanTitle(raw) {
       return cleanPinterestTitle(raw);
@@ -543,11 +2003,11 @@
         const dedupeKey = `${normalizePinimgUrl(src)}\0${listName.toLowerCase()}`;
         const now = Date.now();
         const prev = recentSaves.get(dedupeKey);
-        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
+        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS2) return;
         recentSaves.set(dedupeKey, now);
         if (recentSaves.size > 40) {
           for (const [key, ts] of recentSaves) {
-            if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
+            if (now - ts >= NATIVE_SAVE_DEDUPE_MS2) recentSaves.delete(key);
           }
         }
         onNativeSave({ img, listName });
@@ -675,85 +2135,1138 @@
     }
   };
 
-  // src/core/naming.js
-  var MAX_TITLE_LENGTH = 200;
-  var NOISE_TITLES = /* @__PURE__ */ new Set([
-    "image",
-    "images",
-    "photo",
-    "photos",
-    "picture",
-    "pictures",
-    "saved",
-    "untitled"
+  // src/plugins/reddit-media.js
+  var REDDIT_HOST = /^(?:(?:www|old|new|sh|np|m)\.)?reddit\.com$/i;
+  var REDGIFS_MEDIA_HOST = /^(?:media|files|thumbs\d*)\.redgifs\.com$/i;
+  var ALLOWED_MEDIA_HOSTS = /* @__PURE__ */ new Set([
+    "i.redd.it",
+    "preview.redd.it",
+    "v.redd.it",
+    "packaged-media.redd.it"
   ]);
-  var MEDIA_EXTENSIONS = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/gif": ".gif",
-    "image/webp": ".webp",
-    "video/mp4": ".mp4"
-  };
-  function cleanTitle(raw, pluginClean) {
-    if (!raw) return "";
-    let title = String(raw).replace(/\s+/g, " ").trim();
-    if (typeof pluginClean === "function") {
-      title = String(pluginClean(title) ?? "").replace(/\s+/g, " ").trim();
-    }
-    title = title.replace(/^(?:image of|photo of|picture of)\s*:?\s*/i, "");
-    return title.slice(0, MAX_TITLE_LENGTH).trim();
+  var COMMENTS_PATH = /^\/(?:r\/([A-Za-z0-9_]+)\/|u(?:ser)?\/([A-Za-z0-9_-]+)\/)?comments\/([a-z0-9]+)/i;
+  var METADATA_JSON_PATH = /^\/comments\/[a-z0-9]+\/\.json$/i;
+  var REDGIFS_GIF_API_PATH = /^\/v2\/gifs\/[a-z0-9]+$/i;
+  var REDGIFS_ID_PATTERN = /^[a-z0-9]+$/i;
+  var SIMPLE_MEDIA_FILENAME = /^\/([A-Za-z0-9_-]+\.(?:jpe?g|png|gif|webp))$/i;
+  var POST_API_TIMEOUT_MS = 15e3;
+  var MAX_POST_CACHE = 100;
+  var REDGIFS_TOKEN_TTL_MS = 20 * 6e4;
+  var REDGIFS_MEDIA_TTL_MS = 10 * 6e4;
+  var postMediaCache = /* @__PURE__ */ new Map();
+  var inFlightPostRequests = /* @__PURE__ */ new Map();
+  var redgifsMediaCache = /* @__PURE__ */ new Map();
+  var cachedRedgifsToken = null;
+  var inFlightRedgifsToken = null;
+  function isRedditHost(hostname) {
+    return typeof hostname === "string" && REDDIT_HOST.test(hostname);
   }
-  function pickTitle(candidates, fallbackPrefix, optionsOrNow) {
-    const options = optionsOrNow instanceof Date ? { now: optionsOrNow } : optionsOrNow ?? {};
-    const extraNoise = Array.isArray(options.noiseTitles) ? new Set(options.noiseTitles.map((entry) => String(entry).toLowerCase())) : null;
-    for (const candidate of candidates) {
-      const title = cleanTitle(candidate, options.cleanTitle);
-      const lower = title.toLowerCase();
-      if (title.length >= 3 && !NOISE_TITLES.has(lower) && !extraNoise?.has(lower)) {
-        return title;
+  function isRedgifsVideoUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:") return false;
+      if (url.username || url.password) return false;
+      if (!REDGIFS_MEDIA_HOST.test(url.hostname)) return false;
+      const pathname = url.pathname.toLowerCase();
+      return pathname.endsWith(".mp4") || pathname.endsWith(".webm");
+    } catch {
+      return false;
+    }
+  }
+  function isRedditMediaUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    if (isRedgifsVideoUrl(rawUrl)) return true;
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:") return false;
+      if (url.username || url.password) return false;
+      return ALLOWED_MEDIA_HOSTS.has(url.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  function isRedditVideoUrl(rawUrl) {
+    if (isRedgifsVideoUrl(rawUrl)) return true;
+    if (!isRedditMediaUrl(rawUrl)) return false;
+    try {
+      const url = new URL(rawUrl);
+      const host = url.hostname.toLowerCase();
+      const pathname = url.pathname.toLowerCase();
+      if (pathname.endsWith(".m3u8") || pathname.endsWith(".mpd")) return false;
+      if (host === "v.redd.it" || host === "packaged-media.redd.it") {
+        return pathname.endsWith(".mp4") || pathname.includes("/m2-res_");
+      }
+      const format = (url.searchParams.get("format") || "").toLowerCase();
+      return pathname.endsWith(".mp4") || format === "mp4";
+    } catch {
+      return false;
+    }
+  }
+  function isAllowedRedditMetadataUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:" || url.username || url.password) {
+        return false;
+      }
+      const host = url.hostname.toLowerCase();
+      if (isRedditHost(host)) {
+        return METADATA_JSON_PATH.test(url.pathname);
+      }
+      if (host === "api.redgifs.com") {
+        return url.pathname === "/v2/auth/temporary" || REDGIFS_GIF_API_PATH.test(url.pathname);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  function extractRedgifsId(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    const match = /https?:\/\/(?:[a-z0-9-]+\.)?redgifs\.com\/(?:watch|ifr)\/([a-z0-9]+)/i.exec(
+      raw
+    );
+    if (!match) return null;
+    const id = match[1].toLowerCase();
+    return REDGIFS_ID_PATTERN.test(id) ? id : null;
+  }
+  function extractRedgifsMp4Urls(payload) {
+    const urlsObj = payload?.gif?.urls;
+    if (!urlsObj || typeof urlsObj !== "object") return [];
+    const urls = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const key of ["hd", "sd"]) {
+      const candidate = urlsObj[key];
+      if (typeof candidate === "string" && isRedgifsVideoUrl(candidate) && !seen.has(candidate)) {
+        seen.add(candidate);
+        urls.push(candidate);
       }
     }
-    return `${fallbackPrefix} image ${formatTimestamp(options.now || /* @__PURE__ */ new Date())}`;
+    return urls;
   }
-  function slugify(title, maxLength) {
-    return String(title).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, maxLength || 80).replace(/-$/, "");
-  }
-  function extensionForContentType(contentType) {
-    return MEDIA_EXTENSIONS[contentType] || ".jpg";
-  }
-  function disambiguateTitles(titles) {
-    if (titles.length <= 1) return titles;
-    const counts = /* @__PURE__ */ new Map();
-    for (const title of titles) {
-      counts.set(title, (counts.get(title) || 0) + 1);
+  async function getRedgifsGuestToken(fetchJson, { forceRefresh = false } = {}) {
+    const now = Date.now();
+    if (!forceRefresh && cachedRedgifsToken && now < cachedRedgifsToken.expiresAt) {
+      return cachedRedgifsToken.value;
     }
-    const seen = /* @__PURE__ */ new Map();
-    return titles.map((title) => {
-      const total = counts.get(title) || 1;
-      if (total <= 1) return title;
-      const index = (seen.get(title) || 0) + 1;
-      seen.set(title, index);
-      return `${title} (${index}/${total})`;
+    if (!forceRefresh && inFlightRedgifsToken) {
+      return inFlightRedgifsToken;
+    }
+    const pending = (async () => {
+      const data = await fetchJson("https://api.redgifs.com/v2/auth/temporary", {
+        headers: { Accept: "application/json" }
+      });
+      const token = typeof data?.token === "string" ? data.token.trim() : "";
+      if (!token) {
+        throw new Error("Missing RedGIFs temporary token");
+      }
+      cachedRedgifsToken = {
+        value: token,
+        expiresAt: Date.now() + REDGIFS_TOKEN_TTL_MS
+      };
+      return token;
+    })();
+    inFlightRedgifsToken = pending;
+    try {
+      return await pending;
+    } finally {
+      if (inFlightRedgifsToken === pending) {
+        inFlightRedgifsToken = null;
+      }
+    }
+  }
+  async function fetchRedgifsMp4Urls(rawId, fetchJson) {
+    if (typeof rawId !== "string" || typeof fetchJson !== "function") return [];
+    const id = rawId.trim().toLowerCase();
+    if (!REDGIFS_ID_PATTERN.test(id)) return [];
+    const cached = redgifsMediaCache.get(id);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.urls;
+    }
+    const gifUrl = `https://api.redgifs.com/v2/gifs/${encodeURIComponent(id)}`;
+    const queryWithToken = async (token) => fetchJson(gifUrl, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`
+      }
     });
+    let payload;
+    try {
+      const token = await getRedgifsGuestToken(fetchJson);
+      payload = await queryWithToken(token);
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) {
+        const freshToken = await getRedgifsGuestToken(fetchJson, {
+          forceRefresh: true
+        });
+        payload = await queryWithToken(freshToken);
+      } else {
+        throw error;
+      }
+    }
+    const urls = extractRedgifsMp4Urls(payload);
+    if (urls.length > 0) {
+      redgifsMediaCache.delete(id);
+      redgifsMediaCache.set(id, {
+        urls,
+        expiresAt: Date.now() + REDGIFS_MEDIA_TTL_MS
+      });
+      if (redgifsMediaCache.size > MAX_POST_CACHE) {
+        const oldest = redgifsMediaCache.keys().next().value;
+        redgifsMediaCache.delete(oldest);
+      }
+    }
+    return urls;
   }
-  function buildFileName(title, contentType, fallbackBase = "image") {
-    const raw = String(title ?? "");
-    const indexMatch = /\s*\((\d+)\/(\d+)\)\s*$/.exec(raw);
-    const suffix = indexMatch ? `-${indexMatch[1]}-of-${indexMatch[2]}` : "";
-    const baseTitle = indexMatch ? raw.slice(0, indexMatch.index) : raw;
-    const maxBase = Math.max(1, 80 - suffix.length);
-    const baseSlug = slugify(baseTitle, maxBase) || fallbackBase;
-    return `${baseSlug}${suffix}${extensionForContentType(contentType)}`;
+  function normalizeRedditMediaUrl(rawUrl) {
+    if (!isRedditMediaUrl(rawUrl)) return rawUrl;
+    try {
+      const url = new URL(rawUrl);
+      const host = url.hostname.toLowerCase();
+      const segments = url.pathname.split("/").filter(Boolean);
+      if (host === "v.redd.it" && segments[0]) {
+        return `reddit:video/${segments[0]}`;
+      }
+      const last = segments.at(-1) || "";
+      const dot = last.lastIndexOf(".");
+      const rawStem = dot > 0 ? last.slice(0, dot) : last;
+      if (!rawStem) return rawUrl;
+      const v0Match = /-v0-([A-Za-z0-9]+)$/i.exec(rawStem);
+      const stem = v0Match ? v0Match[1] : rawStem;
+      return isRedditVideoUrl(rawUrl) ? `reddit:video/${stem}` : `reddit:media/${stem}`;
+    } catch {
+      return rawUrl;
+    }
   }
-  function formatTimestamp(date) {
-    const pad = (value) => String(value).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  function upgradePreviewToIReddIt(rawUrl) {
+    if (!isRedditMediaUrl(rawUrl)) return void 0;
+    try {
+      const url = new URL(rawUrl);
+      if (url.hostname.toLowerCase() !== "preview.redd.it") return void 0;
+      if ((url.searchParams.get("format") || "").toLowerCase() === "mp4") {
+        return void 0;
+      }
+      const match = SIMPLE_MEDIA_FILENAME.exec(url.pathname);
+      if (!match) return void 0;
+      const filename = match[1];
+      const v0Match = /-v0-([A-Za-z0-9]+\.(?:jpe?g|png|gif|webp))$/i.exec(
+        filename
+      );
+      const targetName = v0Match ? v0Match[1] : filename;
+      return `https://i.redd.it/${targetName}`;
+    } catch {
+      return void 0;
+    }
+  }
+  function parseRedditSrcset(srcset) {
+    if (!srcset) return [];
+    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+      const [url, descriptor] = part.split(/\s+/);
+      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
+      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
+      return {
+        url,
+        width: width ? Number(width[1]) : void 0,
+        density: density ? Number(density[1]) : void 0
+      };
+    }).filter((entry) => Boolean(entry.url));
+  }
+  function redditImageCandidates(imageUrl, srcset, extraUrls = []) {
+    const entries = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (url, rank) => {
+      if (!isRedditMediaUrl(url) || isRedditVideoUrl(url) || seen.has(url)) {
+        return;
+      }
+      seen.add(url);
+      entries.push({ url, rank: rank ?? 0 });
+    };
+    for (const extra of extraUrls) {
+      if (!isRedditMediaUrl(extra)) continue;
+      const host = new URL(extra).hostname.toLowerCase();
+      add(extra, host === "i.redd.it" ? Number.POSITIVE_INFINITY : 1e4);
+      const upgraded = upgradePreviewToIReddIt(extra);
+      if (upgraded) add(upgraded, Number.POSITIVE_INFINITY);
+    }
+    const upgradedFromMain = upgradePreviewToIReddIt(imageUrl);
+    if (upgradedFromMain) {
+      add(upgradedFromMain, Number.POSITIVE_INFINITY);
+    }
+    for (const candidate of parseRedditSrcset(srcset)) {
+      const upgraded = upgradePreviewToIReddIt(candidate.url);
+      if (upgraded) add(upgraded, Number.POSITIVE_INFINITY);
+      add(candidate.url, candidate.width ?? candidate.density ?? 0);
+    }
+    if (isRedditMediaUrl(imageUrl)) {
+      const host = new URL(imageUrl).hostname.toLowerCase();
+      add(imageUrl, host === "i.redd.it" ? Number.POSITIVE_INFINITY : 0);
+    }
+    return entries.sort((a, b) => b.rank - a.rank).map((entry) => entry.url);
+  }
+  function parseRedditPostUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return null;
+    try {
+      const url = new URL(rawUrl, "https://www.reddit.com");
+      if (!isRedditHost(url.hostname)) return null;
+      const match = COMMENTS_PATH.exec(url.pathname);
+      if (!match) return null;
+      const subreddit = match[1] || void 0;
+      const user = match[2] || void 0;
+      const postId = match[3].toLowerCase();
+      const canonicalUrl = subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/` : user ? `https://www.reddit.com/user/${user}/comments/${postId}/` : `https://www.reddit.com/comments/${postId}/`;
+      return {
+        postId,
+        subreddit,
+        user,
+        canonicalUrl
+      };
+    } catch {
+      return null;
+    }
+  }
+  function extractPackagedMp4Urls(rawJson) {
+    if (typeof rawJson !== "string" || !rawJson) return [];
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return [];
+    }
+    const permutations = parsed?.playbackMp4s?.permutations;
+    if (!Array.isArray(permutations)) return [];
+    const records = [];
+    for (let i = 0; i < permutations.length; i += 1) {
+      const source = permutations[i]?.source;
+      const url = typeof source?.url === "string" ? source.url : "";
+      if (!isRedditVideoUrl(url)) continue;
+      const width = Number(source?.dimensions?.width) || 0;
+      const height = Number(source?.dimensions?.height) || 0;
+      records.push({ url, area: width * height, order: i });
+    }
+    records.sort((a, b) => b.area - a.area || a.order - b.order);
+    const seen = /* @__PURE__ */ new Set();
+    const urls = [];
+    for (const rec of records) {
+      if (seen.has(rec.url)) continue;
+      seen.add(rec.url);
+      urls.push(rec.url);
+    }
+    return urls;
+  }
+  function extractMediaFromRedditPostJson(postData) {
+    if (!postData || typeof postData !== "object") return null;
+    const source = Array.isArray(postData.crosspost_parent_list) && postData.crosspost_parent_list[0] && typeof postData.crosspost_parent_list[0] === "object" ? postData.crosspost_parent_list[0] : postData;
+    const videoUrls = [];
+    const addVideo = (raw) => {
+      if (typeof raw !== "string" || !raw) return;
+      const unescaped = raw.replace(/&amp;/g, "&");
+      if (isRedditVideoUrl(unescaped) && !videoUrls.includes(unescaped)) {
+        videoUrls.push(unescaped);
+      }
+    };
+    const redditVideo = source.secure_media?.reddit_video || source.media?.reddit_video;
+    addVideo(redditVideo?.fallback_url);
+    addVideo(source.preview?.reddit_video_preview?.fallback_url);
+    if (videoUrls.length > 0) {
+      return { type: "video", urls: videoUrls };
+    }
+    const oembedHtml = source.secure_media?.oembed?.html || source.media?.oembed?.html || "";
+    const oembedProvider = source.secure_media?.oembed?.provider_name || source.media?.oembed?.provider_name || "";
+    const domainLower = String(source.domain || "").toLowerCase();
+    if (domainLower === "redgifs.com" || domainLower.endsWith(".redgifs.com") || oembedProvider === "RedGIFs") {
+      const redgifsId = extractRedgifsId(oembedHtml) || extractRedgifsId(source.url_overridden_by_dest || source.url || "");
+      if (redgifsId) {
+        return { type: "redgifs", redgifsId };
+      }
+    }
+    if (source.is_gallery && source.media_metadata && Array.isArray(source.gallery_data?.items)) {
+      const items = [];
+      for (const entry of source.gallery_data.items) {
+        const meta = source.media_metadata?.[entry?.media_id]?.s;
+        const rawUrl = meta?.u || meta?.gif || "";
+        if (!rawUrl) continue;
+        const unescaped = String(rawUrl).replace(/&amp;/g, "&");
+        const candidates = redditImageCandidates(unescaped);
+        if (candidates.length > 0) {
+          items.push({
+            mediaId: String(entry.media_id),
+            candidates
+          });
+        }
+      }
+      if (items.length > 0) {
+        return { type: "gallery", items };
+      }
+    }
+    const directUrl = typeof source.url_overridden_by_dest === "string" ? source.url_overridden_by_dest : typeof source.url === "string" ? source.url : "";
+    if (directUrl) {
+      const unescaped = directUrl.replace(/&amp;/g, "&");
+      if (isRedditVideoUrl(unescaped)) {
+        return { type: "video", urls: [unescaped] };
+      }
+      const imageCandidates = redditImageCandidates(unescaped);
+      if (imageCandidates.length > 0) {
+        return { type: "image", urls: imageCandidates };
+      }
+    }
+    return null;
+  }
+  async function fetchRedditPostMedia(postId, {
+    fetchImpl = typeof fetch === "function" ? fetch : null,
+    origin = typeof location !== "undefined" ? location.origin : ""
+  } = {}) {
+    if (typeof postId !== "string" || !fetchImpl) return null;
+    const cleanId = postId.trim().replace(/^t3_/i, "").toLowerCase();
+    if (!/^[a-z0-9]+$/.test(cleanId)) return null;
+    let requestUrl;
+    try {
+      const parsedOrigin = new URL(origin);
+      requestUrl = `${parsedOrigin.origin}/comments/${encodeURIComponent(cleanId)}/.json?raw_json=1`;
+    } catch {
+      return null;
+    }
+    if (!isAllowedRedditMetadataUrl(requestUrl)) return null;
+    if (postMediaCache.has(cleanId)) {
+      return postMediaCache.get(cleanId);
+    }
+    let pending = inFlightPostRequests.get(cleanId);
+    if (!pending) {
+      pending = (async () => {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = controller && typeof setTimeout === "function" ? setTimeout(() => controller.abort(), POST_API_TIMEOUT_MS) : void 0;
+        try {
+          const response = await fetchImpl(requestUrl, {
+            method: "GET",
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+            signal: controller?.signal
+          });
+          const contentType = response?.headers?.get?.("content-type") || "";
+          if (!response?.ok || contentType && !contentType.includes("json")) {
+            return null;
+          }
+          const json = await response.json();
+          const postData = json?.[0]?.data?.children?.[0]?.data;
+          const normalized = extractMediaFromRedditPostJson(postData);
+          if (!normalized) return null;
+          postMediaCache.delete(cleanId);
+          postMediaCache.set(cleanId, normalized);
+          if (postMediaCache.size > MAX_POST_CACHE) {
+            const oldest = postMediaCache.keys().next().value;
+            postMediaCache.delete(oldest);
+          }
+          return normalized;
+        } catch {
+          return null;
+        } finally {
+          if (timer !== void 0 && typeof clearTimeout === "function") {
+            clearTimeout(timer);
+          }
+          inFlightPostRequests.delete(cleanId);
+        }
+      })();
+      inFlightPostRequests.set(cleanId, pending);
+    }
+    return pending;
   }
 
+  // src/plugins/reddit.js
+  var DEFAULT_REDDIT_LIST_NAME = "Reddit";
+  var DEFAULT_REDDIT_LIST_ICON = "\u{1F916}";
+  var NATIVE_SAVE_DEDUPE_MS3 = 3e3;
+  var MIN_MEDIA_DIMENSION2 = 150;
+  var SHREDDIT_PLAYER_SELECTOR = "shreddit-player-2, shreddit-player-static-hlsjs, shreddit-player";
+  var SHREDDIT_ACTION_ROW_SELECTOR = [
+    '[data-testid="action-row"]',
+    ".shreddit-post-action-row",
+    '[slot="action-row"]',
+    "shreddit-post-share-button",
+    'a[data-post-click-location="comments-button"]',
+    'button[data-post-click-location="comments-button"]',
+    '[name="comments-action-button"]',
+    'span[data-post-click-location="vote"]',
+    "award-button"
+  ].join(", ");
+  var AVATAR_ALT_PATTERN2 = /\b(?:avatar|icon|snoovatar)\s*$/i;
+  var SAVE_MENU_LABEL = /^save(?:\s+post)?$/i;
+  var UNSAVE_MENU_LABEL = /^(?:unsave|remove\s+from\s+saved)\b/i;
+  function textOf3(element) {
+    return element?.textContent?.trim() || void 0;
+  }
+  function cleanRedditTitle(raw) {
+    if (!raw) return "";
+    return String(raw).replace(/\s*[-|•]\s*Reddit\s*$/i, "").replace(/\s*:\s*r\/[A-Za-z0-9_]+\s*$/i, "").trim();
+  }
+  function getImgUrl(img) {
+    if (!img || typeof img !== "object") return "";
+    return (img.currentSrc || img.src || img.getAttribute?.("data-lazy-src") || "").trim();
+  }
+  function getImgSrcset(img) {
+    if (!img || typeof img !== "object") return "";
+    return img.getAttribute?.("srcset") || img.srcset || img.getAttribute?.("data-lazy-srcset") || "";
+  }
+  function isEligibleRedditImage(img) {
+    if (!img || typeof img !== "object") return false;
+    const src = getImgUrl(img);
+    if (!isRedditMediaUrl(src) || isRedditVideoUrl(src)) return false;
+    const id = (img.id || img.getAttribute?.("id") || "").toLowerCase();
+    if (id.includes("background") || id.includes("blur")) return false;
+    const cls = typeof img.className === "string" ? img.className : "";
+    if (/\b(?:post-background-image-filter|blur)\b/i.test(cls)) return false;
+    const alt = (img.alt || img.getAttribute?.("alt") || "").trim();
+    if (alt && AVATAR_ALT_PATTERN2.test(alt)) return false;
+    const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+    const width = Math.max(rect?.width || 0, img.naturalWidth || 0);
+    const height = Math.max(rect?.height || 0, img.naturalHeight || 0);
+    if ((width > 0 || height > 0) && width < MIN_MEDIA_DIMENSION2 && height < MIN_MEDIA_DIMENSION2) {
+      return false;
+    }
+    return true;
+  }
+  function getShredditPostInfo(post) {
+    const rawPermalink = post.getAttribute?.("permalink") || post.querySelector?.('a[slot="full-post-link"], a[href*="/comments/"]')?.getAttribute?.("href") || "";
+    const parsedPermalink = parseRedditPostUrl(rawPermalink);
+    const rawId = (post.getAttribute?.("id") || "").replace(/^t3_/i, "");
+    const postId = parsedPermalink?.postId || (/^[a-z0-9]+$/i.test(rawId) ? rawId.toLowerCase() : void 0);
+    const subreddit = (post.getAttribute?.("subreddit-prefixed-name") || "").replace(
+      /^r\//i,
+      ""
+    ) || parsedPermalink?.subreddit || textOf3(post.querySelector?.('a[data-testid="subreddit-name"]'))?.replace(
+      /^r\//i,
+      ""
+    ) || void 0;
+    const title = (post.getAttribute?.("post-title") || "").trim() || textOf3(
+      post.querySelector?.(
+        'a[slot="title"], h1[slot="title"], [id^="post-title-"]'
+      )
+    ) || "";
+    const rawAuthor = (post.getAttribute?.("author") || "").trim() || textOf3(post.querySelector?.('a[href*="/user/"]')) || "";
+    const author = rawAuthor.replace(/^u\//i, "") || void 0;
+    const rawDate = post.querySelector?.("time[datetime]")?.getAttribute?.("datetime") || "";
+    const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : void 0;
+    const contentHref = (post.getAttribute?.("content-href") || "").trim();
+    const sourceUrl = parsedPermalink?.canonicalUrl || (postId ? subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/` : `https://www.reddit.com/comments/${postId}/` : typeof location !== "undefined" ? location.href : "");
+    return { postId, subreddit, author, date, title, contentHref, sourceUrl };
+  }
+  function getOldRedditPostInfo(thing) {
+    const rawPermalink = thing.getAttribute?.("data-permalink") || thing.querySelector?.("a.comments")?.getAttribute?.("href") || "";
+    const parsedPermalink = parseRedditPostUrl(rawPermalink);
+    const rawId = (thing.getAttribute?.("data-fullname") || "").replace(
+      /^t3_/i,
+      ""
+    );
+    const postId = parsedPermalink?.postId || (/^[a-z0-9]+$/i.test(rawId) ? rawId.toLowerCase() : void 0);
+    const subreddit = (thing.getAttribute?.("data-subreddit") || "").trim() || parsedPermalink?.subreddit || void 0;
+    const author = (thing.getAttribute?.("data-author") || "").trim() || void 0;
+    const rawDate = thing.querySelector?.("time[datetime]")?.getAttribute?.("datetime") || "";
+    const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : void 0;
+    const title = textOf3(thing.querySelector?.("a.title")) || "";
+    const contentHref = (thing.getAttribute?.("data-url") || "").trim();
+    const sourceUrl = parsedPermalink?.canonicalUrl || (postId ? subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/` : `https://www.reddit.com/comments/${postId}/` : typeof location !== "undefined" ? location.href : "");
+    return { postId, subreddit, author, date, title, contentHref, sourceUrl };
+  }
+  function buildRedditMeta(info) {
+    return {
+      site: "reddit",
+      collection: info.subreddit,
+      author: info.author,
+      id: info.postId,
+      date: info.date
+    };
+  }
+  function formatPostTitle(rawTitle, { subreddit, postId }, imgAlt) {
+    const fallback = subreddit && postId ? `r/${subreddit} ${postId}` : postId || (subreddit ? `r/${subreddit}` : void 0);
+    const pageTitle = typeof document !== "undefined" ? document.title : "";
+    return pickTitle([rawTitle, imgAlt, fallback, pageTitle], "Reddit", {
+      cleanTitle: cleanRedditTitle,
+      noiseTitles: reddit.noiseTitles
+    });
+  }
+  function findActionRowInRoot(searchRoot) {
+    if (!searchRoot || typeof searchRoot.querySelector !== "function") {
+      return null;
+    }
+    const match = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
+    if (!match) return null;
+    if (match.getAttribute?.("data-testid") === "action-row" || match.getAttribute?.("slot") === "action-row" || typeof match.className === "string" && match.className.includes("action-row")) {
+      return match;
+    }
+    const parent = match.parentElement;
+    if (parent && parent.parentElement && parent.children?.length === 1) {
+      return parent.parentElement;
+    }
+    return parent || null;
+  }
+  function findShredditActionBar(post) {
+    const fromShadow = findActionRowInRoot(post.shadowRoot);
+    if (fromShadow) return { container: fromShadow, variant: "ghost" };
+    const fromLight = findActionRowInRoot(post);
+    if (fromLight) return { container: fromLight, variant: "ghost" };
+    const creditBar = post.querySelector?.('[slot="credit-bar"]');
+    if (creditBar) return { container: creditBar, variant: "ghost" };
+    return { container: post, variant: "pill" };
+  }
+  function sampleActionIconColor2(actionBar) {
+    try {
+      const ref = actionBar.querySelector?.("button svg") || actionBar.querySelector?.("button") || actionBar.querySelector?.("a");
+      if (ref && typeof getComputedStyle === "function") {
+        return getComputedStyle(ref).color || void 0;
+      }
+    } catch {
+    }
+    return void 0;
+  }
+  function collectPlayerDirectVideoUrls(player, post) {
+    const urls = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (url) => {
+      if (isRedditVideoUrl(url) && !seen.has(url)) {
+        seen.add(url);
+        urls.push(url);
+      }
+    };
+    for (const url of extractPackagedMp4Urls(
+      player?.getAttribute?.("packaged-media-json") || ""
+    )) {
+      add(url);
+    }
+    add(player?.getAttribute?.("src"));
+    const roots = [player || post, player?.shadowRoot].filter(Boolean);
+    for (const scope of roots) {
+      for (const video of scope.querySelectorAll?.("video") || []) {
+        add(video.currentSrc);
+        add(video.src);
+        add(video.getAttribute?.("src"));
+        for (const source of video.querySelectorAll?.("source") || []) {
+          add(source.src);
+          add(source.getAttribute?.("src"));
+        }
+      }
+    }
+    return urls;
+  }
+  function collectShredditGalleryImages(post) {
+    const carousel = post.querySelector?.("gallery-carousel");
+    if (!carousel) return [];
+    const images = [];
+    const seen = /* @__PURE__ */ new Set();
+    const slides = carousel.querySelectorAll?.("ul li") || [];
+    for (const li of slides) {
+      const img = li.querySelector?.("figure img") || Array.from(li.querySelectorAll?.("img") || []).find(
+        isEligibleRedditImage
+      );
+      if (!img || !isEligibleRedditImage(img)) continue;
+      const key = normalizeRedditMediaUrl(getImgUrl(img));
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      images.push(img);
+    }
+    return images;
+  }
+  function findPrimaryShredditImage(post) {
+    const lightboxImg = post.querySelector?.(
+      "shreddit-media-lightbox-listener .lightboxed-content img"
+    );
+    if (lightboxImg && isEligibleRedditImage(lightboxImg)) {
+      return lightboxImg;
+    }
+    const lightboxFallback = post.querySelector?.(
+      "shreddit-media-lightbox-listener img"
+    );
+    if (lightboxFallback && isEligibleRedditImage(lightboxFallback)) {
+      return lightboxFallback;
+    }
+    let best = null;
+    let bestArea = -1;
+    for (const img of post.querySelectorAll?.("img") || []) {
+      if (!isEligibleRedditImage(img)) continue;
+      const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+      const area = Math.max(rect?.width || 0, img.naturalWidth || 0) * Math.max(rect?.height || 0, img.naturalHeight || 0);
+      if (area > bestArea) {
+        bestArea = area;
+        best = img;
+      }
+    }
+    return best;
+  }
+  function findRedgifsIdInPost(scope, contentHref) {
+    const fromHref = extractRedgifsId(contentHref);
+    if (fromHref) return fromHref;
+    const embed = scope?.querySelector?.(
+      'shreddit-embed[providername="RedGIFs"], shreddit-embed[html*="redgifs.com"]'
+    );
+    if (embed) {
+      const fromEmbed = extractRedgifsId(embed.getAttribute?.("html") || "");
+      if (fromEmbed) return fromEmbed;
+    }
+    const iframe = scope?.querySelector?.('iframe[src*="redgifs.com"]');
+    if (iframe) {
+      const fromIframe = extractRedgifsId(
+        iframe.getAttribute?.("src") || iframe.src || ""
+      );
+      if (fromIframe) return fromIframe;
+    }
+    const link = scope?.querySelector?.('a[href*="redgifs.com"]');
+    if (link) {
+      const fromLink = extractRedgifsId(
+        link.getAttribute?.("href") || link.href || ""
+      );
+      if (fromLink) return fromLink;
+    }
+    return null;
+  }
+  function buildRedgifsVideoItem(redgifsId, info, meta) {
+    const title = formatPostTitle(info.title, info);
+    return {
+      type: "video",
+      key: `reddit:redgifs/${redgifsId}`,
+      candidates: [],
+      resolveCandidates: async (fetchJson) => fetchRedgifsMp4Urls(redgifsId, fetchJson),
+      title,
+      sourceUrl: info.sourceUrl,
+      meta
+    };
+  }
+  function collectShredditMediaItems(post, { allowVideos = true } = {}) {
+    const info = getShredditPostInfo(post);
+    const meta = buildRedditMeta(info);
+    const redgifsId = findRedgifsIdInPost(post, info.contentHref);
+    if (redgifsId) {
+      if (!allowVideos) return [];
+      return [buildRedgifsVideoItem(redgifsId, info, meta)];
+    }
+    const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
+    const rawVideo = !player ? post.querySelector?.("video") : null;
+    if (player || rawVideo) {
+      if (!allowVideos) return [];
+      const directUrls = collectPlayerDirectVideoUrls(player, post);
+      const keyId = info.postId || (directUrls[0] ? normalizeRedditMediaUrl(directUrls[0]) : "");
+      if (!keyId) return [];
+      const key = keyId.startsWith("reddit:") ? keyId : `reddit:video/${keyId}`;
+      const title = formatPostTitle(info.title, info);
+      return [
+        {
+          type: "video",
+          key,
+          candidates: directUrls,
+          resolveCandidates: async (fetchJson) => {
+            const fresh = collectPlayerDirectVideoUrls(player, post);
+            if (fresh.length > 0) return fresh;
+            if (info.postId) {
+              const fetched = await fetchRedditPostMedia(info.postId);
+              if (fetched?.type === "video" && fetched.urls.length > 0) {
+                return fetched.urls;
+              }
+              if (fetched?.type === "redgifs" && fetched.redgifsId) {
+                return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
+              }
+            }
+            return [];
+          },
+          title,
+          sourceUrl: info.sourceUrl,
+          meta
+        }
+      ];
+    }
+    const galleryImgs = collectShredditGalleryImages(post);
+    if (galleryImgs.length > 0) {
+      return galleryImgs.map((img) => {
+        const src = getImgUrl(img);
+        const candidates2 = redditImageCandidates(src, getImgSrcset(img));
+        if (candidates2.length === 0) return null;
+        return {
+          type: "image",
+          key: normalizeRedditMediaUrl(src),
+          candidates: candidates2,
+          title: formatPostTitle(info.title, info, img.alt),
+          sourceUrl: info.sourceUrl,
+          meta
+        };
+      }).filter(Boolean);
+    }
+    const primaryImg = findPrimaryShredditImage(post);
+    const extraUrls = isRedditMediaUrl(info.contentHref) ? [info.contentHref] : [];
+    const mainUrl = primaryImg ? getImgUrl(primaryImg) : info.contentHref;
+    if (!mainUrl || !isRedditMediaUrl(mainUrl)) return [];
+    if (isRedditVideoUrl(mainUrl)) {
+      if (!allowVideos) return [];
+      return [
+        {
+          type: "video",
+          key: info.postId ? `reddit:video/${info.postId}` : normalizeRedditMediaUrl(mainUrl),
+          candidates: [mainUrl],
+          title: formatPostTitle(info.title, info),
+          sourceUrl: info.sourceUrl,
+          meta
+        }
+      ];
+    }
+    const candidates = redditImageCandidates(
+      mainUrl,
+      primaryImg ? getImgSrcset(primaryImg) : "",
+      extraUrls
+    );
+    if (candidates.length === 0) return [];
+    return [
+      {
+        type: "image",
+        key: normalizeRedditMediaUrl(candidates[0] || mainUrl),
+        candidates,
+        title: formatPostTitle(info.title, info, primaryImg?.alt),
+        sourceUrl: info.sourceUrl,
+        meta
+      }
+    ];
+  }
+  function collectShredditImages(post) {
+    const gallery = collectShredditGalleryImages(post);
+    if (gallery.length > 0) return gallery;
+    const single = findPrimaryShredditImage(post);
+    return single ? [single] : [];
+  }
+  function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
+    const info = getOldRedditPostInfo(thing);
+    const meta = buildRedditMeta(info);
+    const domain = (thing.getAttribute?.("data-domain") || "").toLowerCase();
+    const redgifsId = findRedgifsIdInPost(thing, info.contentHref);
+    if (redgifsId) {
+      if (!allowVideos) return [];
+      return [buildRedgifsVideoItem(redgifsId, info, meta)];
+    }
+    if (domain === "v.redd.it" || info.contentHref && info.contentHref.includes("v.redd.it")) {
+      if (!allowVideos || !info.postId) return [];
+      const directUrls = collectPlayerDirectVideoUrls(null, thing);
+      return [
+        {
+          type: "video",
+          key: `reddit:video/${info.postId}`,
+          candidates: directUrls,
+          resolveCandidates: async (fetchJson) => {
+            const fresh = collectPlayerDirectVideoUrls(null, thing);
+            if (fresh.length > 0) return fresh;
+            const fetched = await fetchRedditPostMedia(info.postId);
+            if (fetched?.type === "video") return fetched.urls;
+            if (fetched?.type === "redgifs" && fetched.redgifsId) {
+              return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
+            }
+            return [];
+          },
+          title: formatPostTitle(info.title, info),
+          sourceUrl: info.sourceUrl,
+          meta
+        }
+      ];
+    }
+    if (isRedditMediaUrl(info.contentHref) && !isRedditVideoUrl(info.contentHref)) {
+      const candidates = redditImageCandidates(info.contentHref);
+      if (candidates.length > 0) {
+        return [
+          {
+            type: "image",
+            key: normalizeRedditMediaUrl(info.contentHref),
+            candidates,
+            title: formatPostTitle(info.title, info),
+            sourceUrl: info.sourceUrl,
+            meta
+          }
+        ];
+      }
+    }
+    const imgs = Array.from(
+      thing.querySelectorAll?.(".expando img") || []
+    ).filter(isEligibleRedditImage);
+    if (imgs.length > 0) {
+      const seen = /* @__PURE__ */ new Set();
+      const items = [];
+      for (const img of imgs) {
+        const src = getImgUrl(img);
+        const key = normalizeRedditMediaUrl(src);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const candidates = redditImageCandidates(src, getImgSrcset(img));
+        if (candidates.length === 0) continue;
+        items.push({
+          type: "image",
+          key,
+          candidates,
+          title: formatPostTitle(info.title, info, img.alt),
+          sourceUrl: info.sourceUrl,
+          meta
+        });
+      }
+      return items;
+    }
+    return [];
+  }
+  function findNativeSavePost(event) {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    if (path.some(
+      (node) => node?.nodeType === 1 && node.hasAttribute?.("data-karakeep-inline")
+    )) {
+      return null;
+    }
+    const rawTarget = path[0];
+    if (rawTarget?.nodeType === 1) {
+      const oldSaveLink = rawTarget.closest?.(".link-save-button a");
+      if (oldSaveLink) {
+        const label = (oldSaveLink.textContent || "").trim();
+        if (SAVE_MENU_LABEL.test(label) && !UNSAVE_MENU_LABEL.test(label)) {
+          const thing = oldSaveLink.closest?.(".thing.link");
+          if (thing) return { kind: "old", node: thing };
+        }
+        return null;
+      }
+    }
+    let matchedSaveControl = false;
+    let shredditPost = null;
+    for (const node of path) {
+      if (!node || node.nodeType !== 1) continue;
+      const tag = (node.tagName || "").toLowerCase();
+      if (tag === "shreddit-post") {
+        shredditPost = node;
+        break;
+      }
+      if (matchedSaveControl) continue;
+      const role = (node.getAttribute?.("role") || "").toLowerCase();
+      const isInteractive = tag === "button" || tag === "li" || role === "menuitem" || role === "button" || node.hasAttribute?.("data-testid");
+      if (!isInteractive) continue;
+      const testId = (node.getAttribute?.("data-testid") || "").toLowerCase();
+      const aria = (node.getAttribute?.("aria-label") || "").trim();
+      const text = (node.textContent || "").trim();
+      if (testId.includes("unsave") || UNSAVE_MENU_LABEL.test(aria) || UNSAVE_MENU_LABEL.test(text)) {
+        return null;
+      }
+      if (testId === "save-post-button" || SAVE_MENU_LABEL.test(aria) || role === "menuitem" && SAVE_MENU_LABEL.test(text)) {
+        matchedSaveControl = true;
+      }
+    }
+    if (matchedSaveControl && shredditPost) {
+      return { kind: "shreddit", node: shredditPost };
+    }
+    return null;
+  }
+  var reddit = {
+    id: "reddit",
+    label: "Reddit",
+    description: "Add a save button to Reddit posts (photos and galleries to Karakeep or local folder; videos always save locally).",
+    defaultListName: DEFAULT_REDDIT_LIST_NAME,
+    defaultListIcon: DEFAULT_REDDIT_LIST_ICON,
+    nativeSaveSyncLabel: `Also save post photos to Karakeep list "Reddit" when clicking Reddit's Save button`,
+    pageMatches: [
+      "https://www.reddit.com/*",
+      "https://old.reddit.com/*",
+      "https://new.reddit.com/*",
+      "https://sh.reddit.com/*",
+      "https://reddit.com/*"
+    ],
+    imageHosts: [
+      "https://i.redd.it/*",
+      "https://preview.redd.it/*",
+      "https://v.redd.it/*",
+      "https://packaged-media.redd.it/*",
+      "https://*.redgifs.com/*"
+    ],
+    matchesHost(hostname) {
+      return isRedditHost(hostname);
+    },
+    isAllowedImageUrl(mediaUrl) {
+      return isRedditMediaUrl(mediaUrl);
+    },
+    isAllowedMetadataUrl(url) {
+      return isAllowedRedditMetadataUrl(url);
+    },
+    isEligibleImage(img) {
+      return isEligibleRedditImage(img);
+    },
+    findInlineTargets(root, options = {}) {
+      const targets = [];
+      const seenContainers = /* @__PURE__ */ new Set();
+      for (const post of root.querySelectorAll("shreddit-post")) {
+        try {
+          const items = collectShredditMediaItems(post, options);
+          if (items.length === 0) continue;
+          const { container, variant } = findShredditActionBar(post);
+          if (!container || seenContainers.has(container)) continue;
+          seenContainers.add(container);
+          targets.push({
+            container,
+            getImages: () => collectShredditImages(post),
+            getMediaItems: (opts) => collectShredditMediaItems(post, opts ?? options),
+            color: sampleActionIconColor2(container),
+            variant
+          });
+        } catch (error) {
+          console.warn(
+            "[karakeep] skipped Reddit shreddit-post during scan",
+            error
+          );
+        }
+      }
+      for (const thing of root.querySelectorAll(
+        '.thing.link[data-fullname^="t3_"]'
+      )) {
+        try {
+          const actionBar = thing.querySelector("ul.flat-list.buttons");
+          if (!actionBar || seenContainers.has(actionBar)) continue;
+          const items = collectOldRedditMediaItems(thing, options);
+          if (items.length === 0) continue;
+          seenContainers.add(actionBar);
+          targets.push({
+            container: actionBar,
+            getImages: () => Array.from(thing.querySelectorAll?.(".expando img") || []).filter(
+              isEligibleRedditImage
+            ),
+            getMediaItems: (opts) => collectOldRedditMediaItems(thing, opts ?? options),
+            color: sampleActionIconColor2(actionBar),
+            variant: "ghost"
+          });
+        } catch (error) {
+          console.warn("[karakeep] skipped Old Reddit post during scan", error);
+        }
+      }
+      return targets;
+    },
+    getTitleCandidates(img) {
+      const shredditPost = img.closest?.("shreddit-post");
+      if (shredditPost) {
+        const info = getShredditPostInfo(shredditPost);
+        return [
+          info.title,
+          img.alt,
+          info.subreddit && info.postId ? `r/${info.subreddit} ${info.postId}` : info.postId,
+          typeof document !== "undefined" ? document.title : void 0
+        ];
+      }
+      const oldThing = img.closest?.(".thing.link");
+      if (oldThing) {
+        const info = getOldRedditPostInfo(oldThing);
+        return [
+          info.title,
+          img.alt,
+          info.subreddit && info.postId ? `r/${info.subreddit} ${info.postId}` : info.postId,
+          typeof document !== "undefined" ? document.title : void 0
+        ];
+      }
+      return [
+        img.alt,
+        typeof document !== "undefined" ? document.title : void 0
+      ];
+    },
+    getSourcePageUrl(img) {
+      const shredditPost = img.closest?.("shreddit-post");
+      if (shredditPost) return getShredditPostInfo(shredditPost).sourceUrl;
+      const oldThing = img.closest?.(".thing.link");
+      if (oldThing) return getOldRedditPostInfo(oldThing).sourceUrl;
+      return typeof location !== "undefined" ? location.href : "";
+    },
+    getImageCandidates(img) {
+      const shredditPost = img.closest?.("shreddit-post");
+      const extra = [];
+      if (shredditPost) {
+        const href = (shredditPost.getAttribute?.("content-href") || "").trim();
+        if (isRedditMediaUrl(href) && !shredditPost.querySelector?.("gallery-carousel")) {
+          extra.push(href);
+        }
+      }
+      return redditImageCandidates(getImgUrl(img), getImgSrcset(img), extra);
+    },
+    getImageKey(imageUrl) {
+      return normalizeRedditMediaUrl(imageUrl);
+    },
+    noiseTitles: ["reddit", "post image", "image", "photo", "video"],
+    cleanTitle(raw) {
+      return cleanRedditTitle(raw);
+    },
+    observeNativeSave(onNativeSave) {
+      const recentSaves = /* @__PURE__ */ new Map();
+      const onClick = (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        const match = findNativeSavePost(event);
+        if (!match) return;
+        const images = match.kind === "shreddit" ? collectShredditImages(match.node).filter(
+          (img) => Boolean(img.currentSrc || img.src)
+        ) : Array.from(
+          match.node.querySelectorAll?.(".expando img") || []
+        ).filter(
+          (img) => Boolean(img.currentSrc || img.src) && isEligibleRedditImage(img)
+        );
+        if (images.length === 0) return;
+        const dedupeKey = images.map((img) => normalizeRedditMediaUrl(img.currentSrc || img.src || "")).filter(Boolean).sort().join("|");
+        if (!dedupeKey) return;
+        const now = Date.now();
+        const prev = recentSaves.get(dedupeKey);
+        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS3) return;
+        recentSaves.set(dedupeKey, now);
+        if (recentSaves.size > 40) {
+          for (const [key, ts] of recentSaves) {
+            if (now - ts >= NATIVE_SAVE_DEDUPE_MS3) recentSaves.delete(key);
+          }
+        }
+        onNativeSave({
+          images,
+          listName: DEFAULT_REDDIT_LIST_NAME,
+          icon: DEFAULT_REDDIT_LIST_ICON
+        });
+      };
+      document.addEventListener("click", onClick, true);
+      return () => {
+        document.removeEventListener("click", onClick, true);
+      };
+    }
+  };
+
   // src/plugins/x-video.js
-  var MAX_FIBER_HOPS = 25;
-  var MAX_WALK_DEPTH = 10;
-  var MAX_VISITED_OBJECTS = 300;
+  var MAX_FIBER_HOPS2 = 80;
+  var MAX_WALK_DEPTH2 = 14;
+  var MAX_VISITED_OBJECTS2 = 800;
+  var MAX_ARRAY_LENGTH2 = 200;
+  var MAX_HOOK_NODES2 = 24;
+  var PRIORITY_KEYS2 = /* @__PURE__ */ new Set([
+    "variants",
+    "video_info",
+    "videoInfo",
+    "source",
+    "sources",
+    "media",
+    "media_entities",
+    "mediaDetails",
+    "extended_entities",
+    "entities",
+    "legacy",
+    "tweet",
+    "result",
+    "tweet_results",
+    "video",
+    "player",
+    "tracks",
+    "playback",
+    "item",
+    "data",
+    "value"
+  ]);
+  var SKIP_KEYS2 = /* @__PURE__ */ new Set([
+    "children",
+    "_owner",
+    "_store",
+    "_debugOwner",
+    "_debugSource",
+    "stateNode",
+    "return",
+    "alternate",
+    "sibling",
+    "child",
+    "ref",
+    "baseQueue",
+    "queue",
+    "deps",
+    "quoted_status_result",
+    "quoted_tweet",
+    "quotedStatus"
+  ]);
   function isTwimgVideoUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
     try {
@@ -765,28 +3278,6 @@
       return false;
     }
   }
-  function selectBestMp4Urls(variants) {
-    if (!Array.isArray(variants)) return [];
-    const mp4s = variants.map((variant) => {
-      try {
-        if (!variant || typeof variant !== "object") return null;
-        const mime = variant.content_type || variant.type || "";
-        const url = variant.url || variant.src || "";
-        if (mime !== "video/mp4" || !isTwimgVideoUrl(url)) return null;
-        return { url, bitrate: Number(variant.bitrate) || 0 };
-      } catch {
-        return null;
-      }
-    }).filter(Boolean).sort((a, b) => b.bitrate - a.bitrate);
-    const seen = /* @__PURE__ */ new Set();
-    const urls = [];
-    for (const variant of mp4s) {
-      if (seen.has(variant.url)) continue;
-      seen.add(variant.url);
-      urls.push(variant.url);
-    }
-    return urls;
-  }
   function isTwimgMp4Url(rawUrl) {
     if (!isTwimgVideoUrl(rawUrl)) return false;
     try {
@@ -795,12 +3286,73 @@
       return false;
     }
   }
-  function isDomOrWindowObject(value) {
+  function safeIsArray2(value) {
+    try {
+      return Array.isArray(value);
+    } catch {
+      return false;
+    }
+  }
+  function safeArrayLength2(arr) {
+    try {
+      const len = Number(arr.length);
+      if (!Number.isFinite(len) || len <= 0) return 0;
+      return Math.min(Math.floor(len), MAX_ARRAY_LENGTH2);
+    } catch {
+      return 0;
+    }
+  }
+  function extractMp4VariantRecords(variants) {
+    if (!safeIsArray2(variants)) return [];
+    const len = safeArrayLength2(variants);
+    const records = [];
+    for (let i = 0; i < len; i += 1) {
+      let variant;
+      try {
+        variant = variants[i];
+        if (!variant || typeof variant !== "object") continue;
+        const rawMime = variant.content_type || variant.type || "";
+        const rawUrl = variant.url || variant.src || "";
+        const mime = typeof rawMime === "string" ? rawMime.trim().toLowerCase() : "";
+        const url = typeof rawUrl === "string" ? rawUrl : "";
+        const isMp4 = mime ? mime.startsWith("video/mp4") && isTwimgVideoUrl(url) : isTwimgMp4Url(url);
+        if (!isMp4) continue;
+        records.push({ url, bitrate: Number(variant.bitrate) || 0 });
+      } catch {
+      }
+    }
+    return records;
+  }
+  function rankMp4VariantRecords(records) {
+    if (records.length === 0) return [];
+    const sorted = [...records].sort((a, b) => b.bitrate - a.bitrate);
+    const seen = /* @__PURE__ */ new Set();
+    const urls = [];
+    for (const variant of sorted) {
+      if (seen.has(variant.url)) continue;
+      seen.add(variant.url);
+      urls.push(variant.url);
+    }
+    return urls;
+  }
+  function selectBestMp4Urls(variants) {
+    return rankMp4VariantRecords(extractMp4VariantRecords(variants));
+  }
+  function isDomOrWindowObject2(value) {
     try {
       if (!value || typeof value !== "object") return false;
       if (typeof value.nodeType === "number") return true;
       if (value.window === value) return true;
       return false;
+    } catch {
+      return true;
+    }
+  }
+  function isReactElement2(value) {
+    try {
+      return Boolean(
+        value && typeof value === "object" && value.$$typeof != null
+      );
     } catch {
       return true;
     }
@@ -811,20 +3363,49 @@
     const foundVariants = [];
     const directUrls = [];
     let count = 0;
-    function walk(node, depth) {
-      if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH || count >= MAX_VISITED_OBJECTS) {
+    function inspectKey(node, key, depth) {
+      if (SKIP_KEYS2.has(key) || count >= MAX_VISITED_OBJECTS2) return;
+      let value;
+      try {
+        value = node[key];
+      } catch {
         return;
       }
-      if (isDomOrWindowObject(node) || visited.has(node)) return;
-      visited.add(node);
+      if (typeof value === "string") {
+        if (isTwimgMp4Url(value)) {
+          directUrls.push(value);
+        }
+      } else if (value && typeof value === "object") {
+        walk(value, depth + 1);
+      }
+    }
+    function walk(node, depth) {
+      if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH2 || count >= MAX_VISITED_OBJECTS2) {
+        return;
+      }
+      if (isDomOrWindowObject2(node)) return;
+      if (depth > 0 && isReactElement2(node)) return;
+      try {
+        if (visited.has(node)) return;
+        visited.add(node);
+      } catch {
+        return;
+      }
       count += 1;
-      if (Array.isArray(node)) {
-        const mp4s = selectBestMp4Urls(node);
-        if (mp4s.length > 0) {
-          foundVariants.push(...node);
+      if (safeIsArray2(node)) {
+        const records = extractMp4VariantRecords(node);
+        if (records.length > 0) {
+          for (const rec of records) foundVariants.push(rec);
           return;
         }
-        for (const item of node) {
+        const len = safeArrayLength2(node);
+        for (let i = 0; i < len && count < MAX_VISITED_OBJECTS2; i += 1) {
+          let item;
+          try {
+            item = node[i];
+          } catch {
+            continue;
+          }
           if (typeof item === "string" && isTwimgMp4Url(item)) {
             directUrls.push(item);
           } else if (item && typeof item === "object") {
@@ -840,26 +3421,14 @@
         return;
       }
       for (const key of keys) {
-        if (key === "children" || key === "_owner" || key === "stateNode" || key === "return" || key === "alternate") {
-          continue;
-        }
-        let value;
-        try {
-          value = node[key];
-        } catch {
-          continue;
-        }
-        if (typeof value === "string") {
-          if (isTwimgMp4Url(value)) {
-            directUrls.push(value);
-          }
-        } else if (value && typeof value === "object") {
-          walk(value, depth + 1);
-        }
+        if (PRIORITY_KEYS2.has(key)) inspectKey(node, key, depth);
+      }
+      for (const key of keys) {
+        if (!PRIORITY_KEYS2.has(key)) inspectKey(node, key, depth);
       }
     }
     walk(root, 0);
-    const ranked = selectBestMp4Urls(foundVariants);
+    const ranked = rankMp4VariantRecords(foundVariants);
     const seen = new Set(ranked);
     for (const url of directUrls) {
       if (!seen.has(url)) {
@@ -869,47 +3438,81 @@
     }
     return ranked;
   }
+  function extractVideosFromMemoizedState(state) {
+    let cursor = state;
+    for (let i = 0; i < MAX_HOOK_NODES2 && cursor && typeof cursor === "object"; i += 1) {
+      let hasHookShape = false;
+      let value;
+      let next;
+      try {
+        hasHookShape = "memoizedState" in cursor || "next" in cursor;
+        value = hasHookShape ? cursor.memoizedState : cursor;
+        next = hasHookShape ? cursor.next : null;
+      } catch {
+        break;
+      }
+      if (value && typeof value === "object") {
+        const urls = extractMp4UrlsFromObject(value);
+        if (urls.length > 0) return urls;
+      }
+      if (!hasHookShape) break;
+      cursor = next;
+    }
+    return [];
+  }
   function extractVideosFromReactTree(element) {
     if (!element || typeof element !== "object") return [];
-    let raw;
     try {
-      raw = element.wrappedJSObject || element;
-    } catch {
-      return [];
-    }
-    let keys;
-    try {
-      keys = Object.keys(raw);
-    } catch {
-      return [];
-    }
-    const reactKey = keys.find(
-      (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")
-    );
-    if (!reactKey) return [];
-    let cursor;
-    try {
-      cursor = raw[reactKey];
-    } catch {
-      return [];
-    }
-    if (reactKey.startsWith("__reactProps$")) {
-      return extractMp4UrlsFromObject(cursor);
-    }
-    for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
-      let props;
-      try {
-        props = cursor.memoizedProps || cursor.pendingProps;
-      } catch {
-        break;
+      const raw = element.wrappedJSObject || element;
+      const keys = Object.keys(raw);
+      const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
+      if (propsKey) {
+        try {
+          const directProps = raw[propsKey];
+          const fromProps = extractMp4UrlsFromObject(directProps);
+          if (fromProps.length > 0) return fromProps;
+        } catch {
+        }
       }
-      const urls = extractMp4UrlsFromObject(props);
-      if (urls.length > 0) return urls;
+      const fiberKey = keys.find(
+        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")
+      );
+      if (!fiberKey) return [];
+      let cursor;
       try {
-        cursor = cursor.return;
+        cursor = raw[fiberKey];
       } catch {
-        break;
+        return [];
       }
+      for (let hop = 0; hop < MAX_FIBER_HOPS2 && cursor; hop += 1) {
+        let memoizedProps;
+        let pendingProps;
+        let memoizedState;
+        try {
+          memoizedProps = cursor.memoizedProps;
+          pendingProps = cursor.pendingProps;
+          memoizedState = cursor.memoizedState;
+        } catch {
+          break;
+        }
+        const fromMemoized = extractMp4UrlsFromObject(memoizedProps);
+        if (fromMemoized.length > 0) return fromMemoized;
+        if (pendingProps && pendingProps !== memoizedProps) {
+          const fromPending = extractMp4UrlsFromObject(pendingProps);
+          if (fromPending.length > 0) return fromPending;
+        }
+        if (memoizedState && typeof memoizedState === "object") {
+          const fromState = extractVideosFromMemoizedState(memoizedState);
+          if (fromState.length > 0) return fromState;
+        }
+        try {
+          cursor = cursor.return;
+        } catch {
+          break;
+        }
+      }
+    } catch {
+      return [];
     }
     return [];
   }
@@ -967,7 +3570,7 @@
   };
   var ACTION_BAR_CHILD = '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"], [data-engagement-action]';
   var VIDEO_SELECTOR = 'video, [data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="playButton"], img[src*="_video_thumb/"]';
-  function textOf2(element) {
+  function textOf4(element) {
     return element?.textContent?.trim() || void 0;
   }
   function isTwimgMediaUrl(rawUrl) {
@@ -1112,7 +3715,7 @@
     return pickTitle(
       [
         imgAlt,
-        textOf2(ownText),
+        textOf4(ownText),
         permalink ? `@${permalink.handle} ${permalink.statusId}` : void 0,
         pageTitle
       ],
@@ -1154,7 +3757,7 @@
     }
     return images;
   }
-  function collectDirectVideoUrls(scope, article, ownStatus) {
+  function collectDirectVideoUrls2(scope, article, ownStatus) {
     const urls = [];
     const seen = /* @__PURE__ */ new Set();
     for (const video of scope.querySelectorAll("video")) {
@@ -1185,7 +3788,7 @@
     }
     return nodes;
   }
-  function deriveFallbackVideoId(article, videoNode, directUrls) {
+  function deriveFallbackVideoId2(article, videoNode, directUrls) {
     const urlCandidates = [
       ...directUrls,
       videoNode?.getAttribute?.("poster"),
@@ -1202,14 +3805,43 @@
     }
     return null;
   }
+  function collectVideoReactCandidates(videoNode) {
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (node) => {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      candidates.push(node);
+    };
+    if (typeof videoNode?.querySelectorAll === "function") {
+      for (const el2 of videoNode.querySelectorAll(
+        'video, [data-testid="videoPlayer"], [data-testid="videoComponent"]'
+      )) {
+        add(el2);
+      }
+    }
+    add(videoNode);
+    return candidates;
+  }
+  function extractIsoDateFromScope2(scope) {
+    const raw = scope?.querySelector?.("time[datetime]")?.getAttribute?.("datetime") || "";
+    return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : void 0;
+  }
   function buildArticleVideoItems(article, permalink) {
     const ownStatus = permalink?.statusId;
     const videoNodes = findOwnVideoNodes(article, ownStatus);
     if (videoNodes.length === 0) return [];
     const title = getArticleTitle(article, void 0, permalink);
     const sourceUrl = permalink?.canonicalUrl || (typeof location !== "undefined" ? location.href : "");
-    const directUrls = collectDirectVideoUrls(article, article, ownStatus);
-    const baseVideoId = ownStatus || deriveFallbackVideoId(article, videoNodes[0], directUrls);
+    const meta = {
+      site: "x",
+      collection: permalink?.handle,
+      author: permalink?.handle,
+      id: ownStatus,
+      date: extractIsoDateFromScope2(article)
+    };
+    const directUrls = collectDirectVideoUrls2(article, article, ownStatus);
+    const baseVideoId = ownStatus || deriveFallbackVideoId2(article, videoNodes[0], directUrls);
     if (!baseVideoId) return [];
     if (directUrls.length > 0) {
       return directUrls.map((url, idx) => ({
@@ -1217,7 +3849,8 @@
         key: idx === 0 ? `x:video/${baseVideoId}` : `x:video/${baseVideoId}_${idx}`,
         candidates: [url],
         title,
-        sourceUrl
+        sourceUrl,
+        meta
       }));
     }
     const syndicationUrl = ownStatus ? buildSyndicationUrl(ownStatus) : null;
@@ -1236,10 +3869,12 @@
       key: idx === 0 ? `x:video/${baseVideoId}` : `x:video/${baseVideoId}_${idx}`,
       candidates: [],
       resolveCandidates: async (fetchJson) => {
-        const freshDirect = collectDirectVideoUrls(article, article, ownStatus);
+        const freshDirect = collectDirectVideoUrls2(article, article, ownStatus);
         if (freshDirect[idx]) return [freshDirect[idx]];
-        const fromNode = extractVideosFromReactTree(videoNode);
-        if (fromNode.length > 0) return fromNode;
+        for (const candidateNode of collectVideoReactCandidates(videoNode)) {
+          const fromNode = extractVideosFromReactTree(candidateNode);
+          if (fromNode.length > 0) return fromNode;
+        }
         if (idx === 0) {
           const fromArticle = extractVideosFromReactTree(article);
           if (fromArticle.length > 0) return fromArticle;
@@ -1248,12 +3883,14 @@
         return extracted[idx]?.urls || (idx === 0 ? extracted[0]?.urls || [] : []);
       },
       title,
-      sourceUrl
+      sourceUrl,
+      meta
     }));
   }
   function collectArticleMediaItems(article, { allowVideos = true } = {}) {
     const permalink = getTweetPermalink(article);
     const sourceUrl = permalink?.canonicalUrl || (typeof location !== "undefined" ? location.href : "");
+    const date = extractIsoDateFromScope2(article);
     const items = [];
     for (const img of collectArticleImages(article)) {
       const src = img.currentSrc || img.src || "";
@@ -1262,7 +3899,14 @@
         key: normalizeTwimgMediaUrl(src),
         candidates: twimgImageCandidates(src),
         title: getArticleTitle(article, img.alt, permalink),
-        sourceUrl
+        sourceUrl,
+        meta: {
+          site: "x",
+          collection: permalink?.handle,
+          author: permalink?.handle,
+          id: permalink?.statusId,
+          date
+        }
       });
     }
     if (allowVideos) {
@@ -1305,11 +3949,17 @@
         key: normalizeTwimgMediaUrl(src),
         candidates: twimgImageCandidates(src),
         title: getArticleTitle(null, img.alt, permalink),
-        sourceUrl
+        sourceUrl,
+        meta: {
+          site: "x",
+          collection: permalink?.handle,
+          author: permalink?.handle,
+          id: permalink?.statusId
+        }
       };
     });
   }
-  function sampleActionIconColor(actionBar) {
+  function sampleActionIconColor3(actionBar) {
     try {
       const ref = actionBar.querySelector('[data-testid="bookmark"] svg') || actionBar.querySelector('[data-testid="like"] svg') || actionBar.querySelector("button svg");
       if (ref && typeof getComputedStyle === "function") {
@@ -1358,7 +4008,7 @@
             container: actionBar,
             getImages: () => collectArticleImages(article),
             getMediaItems: (opts) => collectArticleMediaItems(article, opts ?? options),
-            color: sampleActionIconColor(actionBar)
+            color: sampleActionIconColor3(actionBar)
           });
         } catch (error) {
           console.warn("[karakeep] skipped tweet during scan", error);
@@ -1373,7 +4023,7 @@
             container: actionBar,
             getImages: () => collectModalImages(modal),
             getMediaItems: () => collectModalMediaItems(modal),
-            color: sampleActionIconColor(actionBar)
+            color: sampleActionIconColor3(actionBar)
           });
         } catch (error) {
           console.warn("[karakeep] skipped modal during scan", error);
@@ -1391,7 +4041,7 @@
       ) : null;
       return [
         img.alt,
-        textOf2(ownText),
+        textOf4(ownText),
         permalink ? `@${permalink.handle} ${permalink.statusId}` : void 0,
         document.title
       ];
@@ -1459,7 +4109,7 @@
   };
 
   // src/plugins/index.js
-  var SITE_PLUGINS = [pinterest, x];
+  var SITE_PLUGINS = [instagram, pinterest, reddit, x];
   function getPluginForHost(hostname) {
     return SITE_PLUGINS.find((plugin) => plugin.matchesHost(hostname));
   }
@@ -1556,6 +4206,37 @@
   }
   function resetSaved() {
     writeStorage(SAVED_KEY, {});
+  }
+  function exportSaved() {
+    return load();
+  }
+  function importSaved(entries) {
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+      return false;
+    }
+    const merged = load();
+    for (const [key, entry] of Object.entries(entries)) {
+      if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const clean = {};
+      if (typeof entry.id === "string" && entry.id) clean.id = entry.id;
+      if (typeof entry.localPath === "string" && entry.localPath) {
+        clean.localPath = entry.localPath;
+      }
+      if (!clean.id && !clean.localPath) continue;
+      clean.at = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry.at : Date.now();
+      merged[key] = { ...merged[key], ...clean };
+    }
+    const keys = Object.keys(merged);
+    if (keys.length > MAX_ENTRIES) {
+      keys.sort((a, b) => (merged[a]?.at || 0) - (merged[b]?.at || 0));
+      for (const stale of keys.slice(0, keys.length - MAX_ENTRIES)) {
+        delete merged[stale];
+      }
+    }
+    writeStorage(SAVED_KEY, merged);
+    return true;
   }
 
   // src/core/config.js
@@ -1728,7 +4409,7 @@
 
   // src/core/destination.js
   var DESTINATIONS_KEY = "karakeep.destinations";
-  var UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}/gu;
+  var UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}|\p{Cf}/gu;
   function sanitizeFolderPath(raw) {
     if (typeof raw !== "string") return "";
     return raw.replace(/\\/g, "/").split("/").map(
@@ -1737,23 +4418,64 @@
       (segment) => segment.length > 0 && segment !== "." && segment !== ".."
     ).join("/");
   }
+  var UNSAFE_TEMPLATE_CHARS = /[<>:"|?*\\/]|\p{Cc}|\p{Cf}/gu;
+  function sanitizeFilenameTemplate(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(UNSAFE_TEMPLATE_CHARS, "").replace(/\s+/g, " ").trim().slice(0, 120);
+  }
   function normalizeDestination(raw, pluginId) {
     const defaultFolder = sanitizeFolderPath(pluginId || "");
+    const defaults = {
+      mode: "karakeep",
+      folder: defaultFolder,
+      filenameTemplate: "",
+      gallerySubfolders: false,
+      karakeepListMode: "default",
+      autoTag: false,
+      syncNativeSave: true
+    };
     if (!raw || typeof raw !== "object") {
-      return { mode: "karakeep", folder: defaultFolder, syncNativeSave: true };
+      return defaults;
     }
-    const mode = raw.mode === "local" ? "local" : "karakeep";
-    const folder = typeof raw.folder === "string" ? sanitizeFolderPath(raw.folder) : defaultFolder;
-    const syncNativeSave = raw.syncNativeSave !== false;
-    return { mode, folder, syncNativeSave };
+    return {
+      mode: raw.mode === "local" ? "local" : "karakeep",
+      folder: typeof raw.folder === "string" ? sanitizeFolderPath(raw.folder) : defaultFolder,
+      filenameTemplate: sanitizeFilenameTemplate(raw.filenameTemplate),
+      gallerySubfolders: raw.gallerySubfolders === true,
+      karakeepListMode: raw.karakeepListMode === "collection" ? "collection" : "default",
+      autoTag: raw.autoTag === true,
+      syncNativeSave: raw.syncNativeSave !== false
+    };
   }
   function loadAll() {
     const raw = readStorage(DESTINATIONS_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
   }
   function getDestination(pluginId) {
-    if (!pluginId) return { mode: "karakeep", folder: "", syncNativeSave: true };
+    if (!pluginId) {
+      return normalizeDestination(null, "");
+    }
     return normalizeDestination(loadAll()[pluginId], pluginId);
+  }
+  function exportAllDestinations() {
+    const all = loadAll();
+    const clean = {};
+    for (const [pluginId, raw] of Object.entries(all)) {
+      if (!pluginId || !raw || typeof raw !== "object") continue;
+      clean[pluginId] = normalizeDestination(raw, pluginId);
+    }
+    return clean;
+  }
+  function importAllDestinations(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const current = loadAll();
+    for (const [pluginId, entry] of Object.entries(raw)) {
+      if (!pluginId || typeof pluginId !== "string") continue;
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      current[pluginId] = normalizeDestination(entry, pluginId);
+    }
+    writeStorage(DESTINATIONS_KEY, current);
+    return true;
   }
   function setDestination(pluginId, update) {
     if (!pluginId) return null;
@@ -1946,17 +4668,51 @@
     }
     return ".jpg";
   }
-  function buildDownloadPath({ folder, title, url, mediaType }) {
+  function buildDownloadPath({
+    folder,
+    filenameTemplate,
+    gallerySubfolder,
+    title,
+    url,
+    mediaType,
+    meta,
+    index
+  }) {
     const ext = inferExtensionFromUrl(url, mediaType);
     const contentType = EXT_TO_CONTENT_TYPE[ext];
-    const fileName = buildFileName(
+    const templateContext = {
+      ...meta,
       title,
-      contentType,
-      mediaType === "video" ? "video" : "image"
-    );
+      index
+    };
+    let fileName;
+    if (typeof filenameTemplate === "string" && filenameTemplate.trim()) {
+      const renderedStem = renderPathTemplate(filenameTemplate, templateContext, {
+        allowSlashes: false,
+        maxLength: 80
+      });
+      if (renderedStem) {
+        fileName = `${renderedStem}${ext}`;
+      }
+    }
+    if (!fileName) {
+      fileName = buildFileName(
+        title,
+        contentType,
+        mediaType === "video" ? "video" : "image"
+      );
+    }
     const safeFile = fileName.replace(/[\\/]/g, "_");
-    const safeFolder = sanitizeFolderPath(folder);
-    return safeFolder ? `${safeFolder}/${safeFile}` : safeFile;
+    const renderedFolder = typeof folder === "string" && folder.includes("{") ? renderPathTemplate(folder, templateContext, { allowSlashes: true }) : folder;
+    const parts = [];
+    const safeFolder = sanitizeFolderPath(renderedFolder);
+    if (safeFolder) parts.push(safeFolder);
+    if (gallerySubfolder) {
+      const safeGallery = sanitizeFolderPath(slugify(gallerySubfolder, 60));
+      if (safeGallery) parts.push(safeGallery);
+    }
+    parts.push(safeFile);
+    return parts.join("/");
   }
   function gmDownloadOnce({ url, name, mediaType }) {
     if (!hasGmDownload()) {
@@ -2011,6 +4767,10 @@
     imageKey,
     title,
     folder,
+    filenameTemplate,
+    gallerySubfolder,
+    meta,
+    index,
     mediaType = "image",
     downloadFile = gmDownloadOnce
   }) {
@@ -2023,7 +4783,16 @@
     }
     let lastError = null;
     for (const url of candidates) {
-      const path = buildDownloadPath({ folder, title, url, mediaType });
+      const path = buildDownloadPath({
+        folder,
+        filenameTemplate,
+        gallerySubfolder,
+        title,
+        url,
+        mediaType,
+        meta,
+        index
+      });
       try {
         await downloadFile({ url, name: path, mediaType });
         markSaved(imageKey, path, { mode: "local" });
@@ -2343,6 +5112,22 @@ Content-Type: ${safeType}\r
       throw httpError(status, parseErrorText(text));
     }
   }
+  async function attachTagsToBookmark(bookmarkId, tagNames, candidate) {
+    const cleanTags = (tagNames || []).map((name) => String(name || "").trim()).filter(Boolean);
+    if (cleanTags.length === 0) return;
+    const config2 = requireConfig(candidate);
+    const { status, text } = await apiRequest({
+      method: "POST",
+      url: `${config2.server}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}/tags`,
+      headers: apiHeaders(config2, { "Content-Type": "application/json" }),
+      data: JSON.stringify({
+        tags: cleanTags.map((tagName) => ({ tagName, attachedBy: "human" }))
+      })
+    });
+    if (status < 200 || status >= 300) {
+      throw httpError(status, parseErrorText(text));
+    }
+  }
 
   // src/core/ui.js
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -2595,6 +5380,28 @@ Content-Type: ${safeType}\r
     cursor: pointer;
   }
   .ks-hint { margin: 10px 0 0; font-size: 11px; color: #7a7a82; }
+  .ks-backup-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .ks-secondary {
+    flex: 1;
+    padding: 7px 10px;
+    border: 1px solid #34343a;
+    border-radius: 8px;
+    background: #1f1f24;
+    color: #f2f2f3;
+    font: 500 12px/1.2 inherit;
+    cursor: pointer;
+  }
+  .ks-secondary:hover { background: #2a2a31; }
+  .ks-menu-sep {
+    height: 1px;
+    margin: 5px 4px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .ks-panel { max-height: 85vh; overflow-y: auto; }
   .ks-notice {
     position: fixed;
     right: 16px;
@@ -2777,15 +5584,16 @@ Content-Type: ${safeType}\r
       root.setAttribute("aria-label", "Save to a Karakeep list");
       return root;
     }
-    async openMenu(x2, y) {
+    async openMenu(x2, y, menuActions = null) {
       if (this.settingsOpen) return;
       this.mount();
       this.menuOpen = true;
+      this.menuActions = menuActions;
       const requestId = ++this.menuRequestId;
       this.handlers.onMenuOpen?.();
       const dest = getDestination(this.handlers.pluginId);
       if (dest.mode === "local") {
-        this.renderLocalMenu(dest);
+        this.renderLocalMenu(dest, menuActions);
         this.menu.classList.add("visible");
         this.positionMenu(x2, y);
         return;
@@ -2798,15 +5606,47 @@ Content-Type: ${safeType}\r
         lists = await fetchLists();
       } catch (error) {
         if (!this.menuOpen || requestId !== this.menuRequestId) return;
-        this.renderMenuError(error);
+        this.renderMenuError(error, menuActions);
         this.positionMenu(x2, y);
         return;
       }
       if (!this.menuOpen || requestId !== this.menuRequestId) return;
-      this.renderMenuLists(lists);
+      this.renderMenuLists(lists, menuActions);
       this.positionMenu(x2, y);
     }
-    renderLocalMenu(dest) {
+    appendQuickActions(container, menuActions, isLocal = false) {
+      if (!menuActions) return;
+      const items = [];
+      if (typeof menuActions.onOpenOriginal === "function") {
+        items.push(
+          this.actionMenuItem(
+            "Open full-res in new tab",
+            () => menuActions.onOpenOriginal()
+          )
+        );
+      }
+      if (typeof menuActions.onForceSave === "function") {
+        items.push(
+          this.actionMenuItem(
+            isLocal ? "Force re-download" : "Force re-save",
+            () => menuActions.onForceSave()
+          )
+        );
+      }
+      if (typeof menuActions.onSaveAllSlides === "function") {
+        items.push(
+          this.actionMenuItem(
+            "Save all slides in post",
+            () => menuActions.onSaveAllSlides()
+          )
+        );
+      }
+      if (items.length === 0) return;
+      const sep = document.createElement("div");
+      sep.className = "ks-menu-sep";
+      container.append(sep, ...items);
+    }
+    renderLocalMenu(dest, menuActions) {
       this.menu.textContent = "";
       const header = document.createElement("div");
       header.className = "ks-menu-header";
@@ -2831,6 +5671,7 @@ Content-Type: ${safeType}\r
           }
         })
       );
+      this.appendQuickActions(body, menuActions, true);
       this.menu.append(header, note, body);
     }
     actionMenuItem(label, onClick) {
@@ -2867,7 +5708,7 @@ Content-Type: ${safeType}\r
       note.textContent = message;
       this.menu.append(header, note);
     }
-    renderMenuError(error) {
+    renderMenuError(error, menuActions) {
       let message = "Couldn't load your lists.";
       const unconfigured = !getConfig();
       if (unconfigured) {
@@ -2888,18 +5729,35 @@ Content-Type: ${safeType}\r
           })
         );
       }
+      this.appendQuickActions(this.menu, menuActions, false);
     }
-    renderMenuLists(lists) {
+    renderMenuLists(lists, menuActions) {
       this.menu.textContent = "";
       const defaultList = getDefaultList(this.handlers.pluginId);
       const explicitInbox = isExplicitInbox(this.handlers.pluginId);
-      const fallbackName = !defaultList && !explicitInbox && this.handlers.defaultListName ? this.handlers.defaultListName.trim().toLowerCase() : "";
-      const inboxChecked = explicitInbox || !defaultList && !this.handlers.defaultListName;
+      const defaultListName = this.handlers.defaultListName || "";
+      const defaultListIcon = this.handlers.defaultListIcon || "";
+      const fallbackName = !defaultList && !explicitInbox && defaultListName ? defaultListName.trim().toLowerCase() : "";
+      const inboxChecked = explicitInbox || !defaultList && !defaultListName;
+      const hasExistingDefaultList = Boolean(
+        defaultListName && lists.some(
+          (list) => String(list.name || "").trim().toLowerCase() === defaultListName.trim().toLowerCase()
+        )
+      );
       const header = document.createElement("div");
       header.className = "ks-menu-header";
       header.textContent = "Save to list";
       const body = document.createElement("div");
       body.append(this.menuItem("No list (inbox)", inboxChecked, null));
+      if (defaultListName && !hasExistingDefaultList) {
+        const label = defaultListIcon ? `${defaultListIcon} ${defaultListName} (default)` : `${defaultListName} (default)`;
+        body.append(
+          this.menuItem(label, Boolean(fallbackName), {
+            autoDefault: true,
+            name: defaultListName
+          })
+        );
+      }
       for (const list of lists) {
         const label = list.icon ? `${list.icon} ${list.name}` : list.name;
         const checked = defaultList ? defaultList.id === list.id : Boolean(
@@ -2907,7 +5765,7 @@ Content-Type: ${safeType}\r
         );
         body.append(this.menuItem(label, checked, list));
       }
-      if (lists.length === 0) {
+      if (lists.length === 0 && !defaultListName) {
         const empty = document.createElement("div");
         empty.className = "ks-menu-note";
         empty.textContent = "No editable lists yet.";
@@ -2919,6 +5777,7 @@ Content-Type: ${safeType}\r
       const localSwitch = this.actionMenuItem("Save locally to folder\u2026", () => {
         this.openSettings(void 0, "local");
       });
+      this.appendQuickActions(body, menuActions, false);
       this.menu.append(header, body, localSwitch, foot);
     }
     menuItem(label, checked, list) {
@@ -2968,9 +5827,20 @@ Content-Type: ${safeType}\r
       const folderInput = el("input", {
         className: "ks-input ks-folder",
         type: "text",
-        placeholder: "e.g. x or media/x",
+        placeholder: "e.g. reddit/{collection} or media/x",
         autocomplete: "off",
         spellcheck: "false"
+      });
+      const filenameTemplateInput = el("input", {
+        className: "ks-input ks-filename-template",
+        type: "text",
+        placeholder: "Optional: {author}-{date}-{title}",
+        autocomplete: "off",
+        spellcheck: "false"
+      });
+      const gallerySubfoldersCheckbox = el("input", {
+        type: "checkbox",
+        className: "ks-gallery-subfolders"
       });
       const folderPreview = el("div", { className: "ks-preview" });
       const localSection = el(
@@ -2979,18 +5849,46 @@ Content-Type: ${safeType}\r
         el(
           "label",
           { className: "ks-field" },
-          el("span", null, "Subfolder (inside Downloads)"),
+          el("span", null, "Subfolder template (inside Downloads)"),
           folderInput
+        ),
+        el(
+          "label",
+          { className: "ks-field" },
+          el("span", null, "Filename template (optional)"),
+          filenameTemplateInput
+        ),
+        el(
+          "label",
+          { className: "ks-checkbox" },
+          gallerySubfoldersCheckbox,
+          el(
+            "span",
+            null,
+            "Put multi-item posts (galleries/carousels) in subfolders"
+          )
         ),
         folderPreview,
         el(
           "p",
           { className: "ks-hint" },
-          "No Karakeep server needed. On Firefox + Tampermonkey, set ",
-          el("code", null, "Settings \u2192 Downloads \u2192 Download Mode"),
-          " to ",
+          "Tokens: ",
+          el("code", null, "{site}"),
+          ", ",
+          el("code", null, "{collection}"),
+          ", ",
+          el("code", null, "{author}"),
+          ", ",
+          el("code", null, "{date}"),
+          ", ",
+          el("code", null, "{id}"),
+          ", ",
+          el("code", null, "{title}"),
+          ", ",
+          el("code", null, "{index}"),
+          ". On Firefox + Tampermonkey, set Download Mode to ",
           el("strong", null, "Browser API"),
-          " so subfolders work."
+          "."
         )
       );
       const serverInput = el("input", {
@@ -3037,6 +5935,24 @@ Content-Type: ${safeType}\r
           "JSON object sent only to your Karakeep server, never to image sites."
         )
       );
+      const karakeepListModeSelect = el(
+        "select",
+        { className: "ks-select ks-list-mode" },
+        el(
+          "option",
+          { value: "default" },
+          `Site default list (${this.handlers.defaultListName || "selected list"})`
+        ),
+        el(
+          "option",
+          { value: "collection" },
+          "Collection list (board / subreddit / @handle)"
+        )
+      );
+      const autoTagCheckbox = el("input", {
+        type: "checkbox",
+        className: "ks-auto-tag"
+      });
       const syncNativeCheckbox = el("input", {
         type: "checkbox",
         className: "ks-sync-native"
@@ -3066,6 +5982,18 @@ Content-Type: ${safeType}\r
           el("span", null, "API key"),
           keyInput
         ),
+        el(
+          "label",
+          { className: "ks-field" },
+          el("span", null, `List routing for ${siteLabel}`),
+          karakeepListModeSelect
+        ),
+        el(
+          "label",
+          { className: "ks-checkbox" },
+          autoTagCheckbox,
+          el("span", null, "Auto-tag bookmarks (site, collection, author)")
+        ),
         syncNativeLabel,
         advanced,
         el(
@@ -3078,8 +6006,37 @@ Content-Type: ${safeType}\r
           " and ",
           el("code", null, "lists"),
           " scopes (",
+          el("code", null, "tags"),
+          " for auto-tagging, ",
           el("code", null, "users:read"),
           " optional)."
+        )
+      );
+      const exportBtn = el(
+        "button",
+        { className: "ks-secondary", type: "button" },
+        "Export backup"
+      );
+      const importBtn = el(
+        "button",
+        { className: "ks-secondary", type: "button" },
+        "Import backup"
+      );
+      const importFileInput = el("input", {
+        type: "file",
+        accept: "application/json,.json",
+        className: "ks-sr-only"
+      });
+      const backupSection = el(
+        "details",
+        { className: "ks-advanced" },
+        el("summary", null, "Backup & restore settings (no API key)"),
+        el("div", { className: "ks-backup-row" }, exportBtn, importBtn),
+        importFileInput,
+        el(
+          "p",
+          { className: "ks-hint" },
+          "Exports per-site folders, templates, and saved-item history as JSON. API keys and custom headers are never exported."
         )
       );
       const submit = el(
@@ -3113,12 +6070,30 @@ Content-Type: ${safeType}\r
         ),
         localSection,
         karakeepSection,
+        backupSection,
         el("div", { className: "ks-actions" }, submit),
         status
       );
+      const sampleMeta = {
+        site: this.handlers.pluginId || "site",
+        collection: this.handlers.pluginId === "reddit" ? "EarthPorn" : this.handlers.pluginId === "pinterest" ? "Design" : "alice",
+        author: "alice",
+        date: "2026-12-05",
+        id: "12345",
+        title: "sample-post",
+        index: 1
+      };
       const syncFolderPreview = () => {
-        const clean = sanitizeFolderPath(folderInput.value);
-        folderPreview.textContent = clean ? `Downloads/${clean}/<file>` : "Downloads/<file>";
+        const renderedFolder = folderInput.value.includes("{") ? renderPathTemplate(folderInput.value, sampleMeta, {
+          allowSlashes: true
+        }) : folderInput.value;
+        const cleanFolder = sanitizeFolderPath(renderedFolder);
+        const renderedFile = filenameTemplateInput.value.trim() ? renderPathTemplate(filenameTemplateInput.value, sampleMeta, {
+          allowSlashes: false,
+          maxLength: 80
+        }) || "sample-post" : "sample-post";
+        const galleryPart = gallerySubfoldersCheckbox.checked ? "/sample-post" : "";
+        folderPreview.textContent = cleanFolder ? `Downloads/${cleanFolder}${galleryPart}/${renderedFile}.jpg` : `Downloads${galleryPart}/${renderedFile}.jpg`;
       };
       const syncModeView = () => {
         const local = modeSelect.value === "local";
@@ -3141,12 +6116,78 @@ Content-Type: ${safeType}\r
           keysLink.classList.remove("visible");
         }
       };
+      exportBtn.addEventListener("click", () => {
+        const backup = {
+          version: 1,
+          exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          destinations: exportAllDestinations(),
+          saved: exportSaved()
+        };
+        const blob = new Blob([JSON.stringify(backup, null, 2)], {
+          type: "application/json"
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "karakeep-saver-backup.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1e3);
+        this.setStatus("Exported settings and saved history (no API key).", "ok");
+      });
+      importBtn.addEventListener("click", () => {
+        importFileInput.value = "";
+        importFileInput.click();
+      });
+      importFileInput.addEventListener("change", () => {
+        const file = importFileInput.files?.[0];
+        if (!file) return;
+        void file.text().then((text) => {
+          const parsed = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object") {
+            throw new Error("Invalid backup file.");
+          }
+          let importedAny = false;
+          if (parsed.destinations) {
+            importedAny = importAllDestinations(parsed.destinations) || importedAny;
+          }
+          if (parsed.saved) {
+            importedAny = importSaved(parsed.saved) || importedAny;
+          }
+          if (!importedAny) {
+            this.setStatus(
+              "Backup file contained no recognizable data.",
+              "error"
+            );
+            return;
+          }
+          const updated = getDestination(this.handlers.pluginId);
+          modeSelect.value = updated.mode;
+          folderInput.value = updated.folder;
+          filenameTemplateInput.value = updated.filenameTemplate;
+          gallerySubfoldersCheckbox.checked = updated.gallerySubfolders;
+          karakeepListModeSelect.value = updated.karakeepListMode;
+          autoTagCheckbox.checked = updated.autoTag;
+          syncNativeCheckbox.checked = updated.syncNativeSave !== false;
+          syncModeView();
+          this.handlers.onSettingsChanged();
+          this.setStatus("Imported settings and saved history.", "ok");
+        }).catch(() => {
+          this.setStatus("Could not import backup JSON.", "error");
+        });
+      });
       modeSelect.addEventListener("change", syncModeView);
       folderInput.addEventListener("input", syncFolderPreview);
+      filenameTemplateInput.addEventListener("input", syncFolderPreview);
+      gallerySubfoldersCheckbox.addEventListener("change", syncFolderPreview);
       serverInput.addEventListener("input", syncServerHints);
       closeBtn.addEventListener("click", () => this.closeSettings());
       submit.addEventListener("click", () => void this.submitSettings());
-      for (const input of [folderInput, serverInput, keyInput]) {
+      for (const input of [
+        folderInput,
+        filenameTemplateInput,
+        serverInput,
+        keyInput
+      ]) {
         input.addEventListener("keydown", (event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -3158,6 +6199,10 @@ Content-Type: ${safeType}\r
         root,
         modeSelect,
         folderInput,
+        filenameTemplateInput,
+        gallerySubfoldersCheckbox,
+        karakeepListModeSelect,
+        autoTagCheckbox,
         serverInput,
         httpWarn,
         keysLink,
@@ -3239,6 +6284,10 @@ Content-Type: ${safeType}\r
       const {
         modeSelect,
         folderInput,
+        filenameTemplateInput,
+        gallerySubfoldersCheckbox,
+        karakeepListModeSelect,
+        autoTagCheckbox,
         serverInput,
         keyInput,
         syncNativeCheckbox,
@@ -3252,6 +6301,10 @@ Content-Type: ${safeType}\r
       const activeMode = modeOverride || dest.mode;
       modeSelect.value = activeMode;
       folderInput.value = dest.folder;
+      filenameTemplateInput.value = dest.filenameTemplate || "";
+      gallerySubfoldersCheckbox.checked = dest.gallerySubfolders === true;
+      karakeepListModeSelect.value = dest.karakeepListMode || "default";
+      autoTagCheckbox.checked = dest.autoTag === true;
       syncNativeCheckbox.checked = dest.syncNativeSave !== false;
       syncModeView();
       let grantProblem;
@@ -3307,6 +6360,10 @@ Content-Type: ${safeType}\r
       const {
         modeSelect,
         folderInput,
+        filenameTemplateInput,
+        gallerySubfoldersCheckbox,
+        karakeepListModeSelect,
+        autoTagCheckbox,
         serverInput,
         keyInput,
         syncNativeCheckbox,
@@ -3324,7 +6381,9 @@ Content-Type: ${safeType}\r
         }
         const saved = setDestination(this.handlers.pluginId, {
           mode: "local",
-          folder: folderInput.value
+          folder: folderInput.value,
+          filenameTemplate: filenameTemplateInput.value,
+          gallerySubfolders: gallerySubfoldersCheckbox.checked
         });
         const targetPath = saved?.folder ? `Downloads/${saved.folder}` : "Downloads";
         this.setStatus(`Saving locally to ${targetPath}`, "ok");
@@ -3382,6 +6441,8 @@ Content-Type: ${safeType}\r
         }
         setDestination(this.handlers.pluginId, {
           mode: "karakeep",
+          karakeepListMode: karakeepListModeSelect.value,
+          autoTag: autoTagCheckbox.checked,
           syncNativeSave: syncNativeCheckbox.checked
         });
         this.setStatus(`Connected as ${who}`, "ok");
@@ -3512,9 +6573,21 @@ Content-Type: ${safeType}\r
   }) {
     const host = document.createElement("div");
     host.setAttribute(INLINE_ATTR, "");
-    host.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;pointer-events:auto;";
+    host.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;position:relative;z-index:5;pointer-events:auto;";
     if (color) {
       host.style.setProperty("--ks-inline-color", color);
+    }
+    for (const eventName of [
+      "pointerdown",
+      "mousedown",
+      "mouseup",
+      "click",
+      "auxclick"
+    ]) {
+      host.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
     }
     const shadow = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
@@ -3795,7 +6868,7 @@ Content-Type: ${safeType}\r
     }
     return "Saved, but not added to the list";
   }
-  async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
+  async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId, tags }) {
     const image = await downloadImage(imageUrl);
     const fileName = buildFileName(title, image.contentType);
     const { assetId } = await uploadAsset(
@@ -3810,19 +6883,29 @@ Content-Type: ${safeType}\r
       sourceUrl
     });
     markSaved(imageKey, bookmark.id);
+    let listNotFound = false;
+    let warning;
     if (listId) {
       try {
         await addBookmarkToList(listId, bookmark.id);
       } catch (error) {
         console.warn("[karakeep] saved, but couldn't add to the list", error);
-        return {
-          bookmarkId: bookmark.id,
-          listNotFound: error instanceof SaveError && error.status === 404,
-          warning: describeListError(error)
-        };
+        listNotFound = error instanceof SaveError && error.status === 404;
+        warning = describeListError(error);
       }
     }
-    return { bookmarkId: bookmark.id };
+    if (Array.isArray(tags) && tags.length > 0) {
+      try {
+        await attachTagsToBookmark(bookmark.id, tags);
+      } catch (error) {
+        console.warn("[karakeep] saved, but couldn't attach tags", error);
+      }
+    }
+    return {
+      bookmarkId: bookmark.id,
+      ...listNotFound ? { listNotFound } : {},
+      ...warning ? { warning } : {}
+    };
   }
   async function performSave({
     candidates,
@@ -3830,6 +6913,7 @@ Content-Type: ${safeType}\r
     title,
     sourceUrl,
     listId,
+    tags,
     saveImage = saveOne
   }) {
     let lastError = null;
@@ -3839,7 +6923,8 @@ Content-Type: ${safeType}\r
           imageKey,
           title,
           sourceUrl,
-          listId
+          listId,
+          tags
         });
         return { ok: true, ...result };
       } catch (error) {
@@ -3894,6 +6979,7 @@ Content-Type: ${safeType}\r
     let busy = false;
     let needsAuth = false;
     let pendingList;
+    let batchCancel = null;
     let queue = Promise.resolve();
     function enqueue(task) {
       const run = queue.then(task, task);
@@ -3913,16 +6999,56 @@ Content-Type: ${safeType}\r
       }
       return safe;
     }
-    async function fetchPluginMetadataJson(url) {
+    async function fetchPluginMetadataJson(url, options = {}) {
       if (!isHttpsUrl(url) || !plugin.isAllowedMetadataUrl?.(url)) {
         throw new SaveError("unsupported", "Blocked metadata URL");
       }
-      return apiJson({ method: "GET", url });
+      const headers = {};
+      if (options?.headers && typeof options.headers === "object") {
+        for (const [name, value] of Object.entries(options.headers)) {
+          const lower = name.toLowerCase();
+          if ((lower === "accept" || lower === "authorization") && typeof value === "string" && value && !/[\r\n]/.test(value)) {
+            headers[name] = value;
+          }
+        }
+      }
+      let response;
+      try {
+        response = await apiRequest({ method: "GET", url, headers });
+      } catch (error) {
+        if (error instanceof SaveError && error.code === "grant_missing") {
+          throw error;
+        }
+        throw new SaveError(
+          "network",
+          "Couldn't fetch video metadata",
+          error?.message || ""
+        );
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new SaveError(
+          "unsupported",
+          "Couldn't extract MP4 stream for this video",
+          `HTTP ${response.status}`,
+          false,
+          response.status
+        );
+      }
+      try {
+        return JSON.parse(response.text);
+      } catch {
+        throw new SaveError(
+          "unsupported",
+          "Couldn't extract MP4 stream for this video",
+          "Invalid metadata JSON"
+        );
+      }
     }
     const overlay = new Overlay({
       pluginId: plugin.id,
       pluginLabel: plugin.label,
       defaultListName: plugin.defaultListName,
+      defaultListIcon: plugin.defaultListIcon,
       nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
       onActivate: () => void activate(),
       onHoverStart: () => {
@@ -3953,6 +7079,12 @@ Content-Type: ${safeType}\r
       GM_registerMenuCommand("Karakeep: settings", () => {
         overlay.openSettings();
       });
+      if (isInlineMode) {
+        GM_registerMenuCommand(
+          "Karakeep: save all visible posts on page",
+          () => void saveAllVisiblePosts()
+        );
+      }
       GM_registerMenuCommand("Karakeep: forget saved images", () => {
         resetSaved();
         if (isInlineMode) {
@@ -4000,7 +7132,24 @@ Content-Type: ${safeType}\r
     function ensureReadyToSave() {
       return ensureReadyForItems([{ type: "image" }]);
     }
-    async function saveMediaItems(rawItems, { list, onProgress } = {}) {
+    async function resolveCollectionList(collectionName) {
+      if (!collectionName) return void 0;
+      try {
+        const resolved = await enqueue(
+          () => findOrCreateListByName(collectionName, {
+            icon: plugin.defaultListIcon || "\u{1F4CC}"
+          })
+        );
+        return resolved.list;
+      } catch (error) {
+        console.warn(
+          `[karakeep] couldn't resolve collection list "${collectionName}"`,
+          error
+        );
+        return void 0;
+      }
+    }
+    async function saveMediaItems(rawItems, { list, force = false, onProgress } = {}) {
       const dest = getDestination(plugin.id);
       const prepared = rawItems.filter((item) => item && item.key).map((item) => ({
         ...item,
@@ -4008,18 +7157,26 @@ Content-Type: ${safeType}\r
       })).filter(
         (item) => item.candidates.length > 0 || typeof item.resolveCandidates === "function"
       );
-      const uniqueTitles = disambiguateTitles(
-        prepared.map((item) => item.title || `${plugin.label} media`)
+      const rawTitles = prepared.map(
+        (item) => item.title || `${plugin.label} media`
       );
-      const unsaved = prepared.map((item, idx) => ({ ...item, title: uniqueTitles[idx] })).filter((item) => {
+      const uniqueTitles = disambiguateTitles(rawTitles);
+      const unsaved = prepared.map((item, idx) => ({
+        ...item,
+        title: uniqueTitles[idx],
+        batchIndex: idx + 1
+      })).filter((item) => {
+        if (force) return true;
         const itemMode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
         return !isSavedForMode(item.key, itemMode);
       });
+      const gallerySubfolder = dest.gallerySubfolders && prepared.length > 1 ? rawTitles[0] : void 0;
       let savedCount = 0;
       let localCount = 0;
       let karakeepCount = 0;
       let warning;
       let lastFailure = null;
+      let lastListName = list?.name;
       const bookmarkIds = [];
       for (let i = 0; i < unsaved.length; i += 1) {
         const item = unsaved[i];
@@ -4050,19 +7207,30 @@ Content-Type: ${safeType}\r
           continue;
         }
         const saveLocally = dest.mode === "local" || item.type === "video";
+        let targetList = list;
+        if (!saveLocally && dest.karakeepListMode === "collection" && item.meta?.collection) {
+          targetList = await resolveCollectionList(item.meta.collection) || list;
+        }
+        if (targetList?.name) lastListName = targetList.name;
+        const tags = !saveLocally && dest.autoTag ? buildAutoTags({ site: plugin.id, ...item.meta }) : void 0;
         const result = await enqueue(
           () => saveLocally ? performLocalSave({
             candidates,
             imageKey: item.key,
             title: item.title,
             folder: dest.folder,
+            filenameTemplate: dest.filenameTemplate,
+            gallerySubfolder,
+            meta: { site: plugin.id, ...item.meta },
+            index: prepared.length > 1 ? item.batchIndex : void 0,
             mediaType: item.type
           }) : performSave({
             candidates,
             imageKey: item.key,
             title: item.title,
             sourceUrl: item.sourceUrl,
-            listId: list?.id
+            listId: targetList?.id,
+            tags
           })
         );
         if (result.ok) {
@@ -4070,7 +7238,7 @@ Content-Type: ${safeType}\r
           if (saveLocally) localCount += 1;
           else karakeepCount += 1;
           if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
-          if (result.listNotFound) {
+          if (result.listNotFound && targetList?.id === list?.id) {
             setDefaultList(plugin.id, null, { clear: true });
           }
           if (result.warning && !warning) {
@@ -4087,6 +7255,7 @@ Content-Type: ${safeType}\r
         ok: !lastFailure,
         mode: dest.mode,
         folder: dest.folder,
+        listName: lastListName,
         savedCount,
         localCount,
         karakeepCount,
@@ -4097,9 +7266,9 @@ Content-Type: ${safeType}\r
         lastFailure
       };
     }
-    function getEntryMediaItems(entry) {
+    function getEntryMediaItems(entry, { allSlides = false } = {}) {
       if (typeof entry.target.getMediaItems === "function") {
-        return entry.target.getMediaItems({ allowVideos: true });
+        return entry.target.getMediaItems({ allowVideos: true, allSlides });
       }
       return (entry.target.getImages?.() ?? []).map((img) => {
         const url = img.currentSrc || img.src || "";
@@ -4108,7 +7277,8 @@ Content-Type: ${safeType}\r
           key: url ? plugin.getImageKey(url) : "",
           candidates: buildImageCandidates(img, plugin),
           title: pickTitle(plugin.getTitleCandidates(img), plugin.label, plugin),
-          sourceUrl: plugin.getSourcePageUrl(img)
+          sourceUrl: plugin.getSourcePageUrl(img),
+          meta: plugin.getItemMeta?.(img) || { site: plugin.id }
         };
       });
     }
@@ -4134,12 +7304,32 @@ Content-Type: ${safeType}\r
         return void 0;
       }
     }
-    async function activateInline(entry) {
-      if (entry.busy) return;
+    async function openEntryOriginal(entry) {
       const items = getEntryMediaItems(entry);
+      const first = items[0];
+      if (!first) return;
+      let candidates = filterAllowedMediaUrls(first.candidates);
+      if (candidates.length === 0 && typeof first.resolveCandidates === "function") {
+        try {
+          candidates = filterAllowedMediaUrls(
+            await first.resolveCandidates(fetchPluginMetadataJson)
+          );
+        } catch (error) {
+          console.warn("[karakeep] couldn't resolve media URL", error);
+        }
+      }
+      if (candidates[0]) {
+        window.open(candidates[0], "_blank", "noopener,noreferrer");
+      } else {
+        overlay.showNotice("Couldn't find a full-resolution media URL.");
+      }
+    }
+    async function activateInline(entry, { force = false, allSlides = false } = {}) {
+      if (entry.busy) return;
+      const items = getEntryMediaItems(entry, { allSlides });
       if (items.length === 0) return;
       const dest = getDestination(plugin.id);
-      const unsavedItems = items.filter((item) => {
+      const unsavedItems = force ? items : items.filter((item) => {
         const itemMode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
         return !isSavedForMode(item.key, itemMode);
       });
@@ -4154,6 +7344,7 @@ Content-Type: ${safeType}\r
       const defaultList = needsKarakeepList ? await resolveEffectiveDefaultList() : void 0;
       const summary = await saveMediaItems(items, {
         list: defaultList,
+        force,
         onProgress: (index, total) => {
           if (total > 1) {
             entry.control.setState("saving", `Saving ${index}/${total}\u2026`);
@@ -4165,13 +7356,14 @@ Content-Type: ${safeType}\r
         needsAuth = false;
         const countText = summary.total > 1 ? `Saved ${summary.total} items` : "Saved";
         const destText = summary.folder ? `Downloads/${summary.folder}` : "Downloads";
+        const listDisplay = summary.listName || defaultList?.name;
         let label;
         if (summary.localCount > 0 && summary.karakeepCount === 0) {
           label = `${countText} to ${destText}`;
         } else if (summary.localCount > 0 && summary.karakeepCount > 0) {
           label = `Saved ${summary.karakeepCount} to Karakeep and ${summary.localCount} to ${destText}`;
         } else {
-          label = summary.warning ?? (defaultList?.name ? `${countText} to ${defaultList.name}` : `${countText} to Karakeep`);
+          label = summary.warning ?? (listDisplay ? `${countText} to ${listDisplay}` : `${countText} to Karakeep`);
         }
         entry.control.setState("saved", label);
         overlay.announce(label);
@@ -4188,12 +7380,75 @@ Content-Type: ${safeType}\r
       }
       inlineManager?.syncAll();
     }
+    async function saveAllVisiblePosts() {
+      if (!inlineManager) return;
+      if (batchCancel) {
+        batchCancel();
+        overlay.showNotice("Stopped batch save.");
+        return;
+      }
+      inlineManager.scan();
+      const dest = getDestination(plugin.id);
+      const pendingEntries = Array.from(inlineManager.entries).filter((entry) => {
+        if (entry.busy || !entry.control.host.isConnected) return false;
+        const items = getEntryMediaItems(entry);
+        return items.some((item) => {
+          const mode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
+          return !isSavedForMode(item.key, mode);
+        });
+      });
+      if (pendingEntries.length === 0) {
+        overlay.showNotice("All visible posts are already saved.");
+        return;
+      }
+      let cancelled = false;
+      batchCancel = () => {
+        cancelled = true;
+      };
+      let done = 0;
+      try {
+        for (let i = 0; i < pendingEntries.length; i += 1) {
+          if (cancelled || needsAuth) break;
+          overlay.showNotice(
+            `Batch saving ${i + 1}/${pendingEntries.length} (run menu command again to stop)\u2026`
+          );
+          await activateInline(pendingEntries[i]);
+          done += 1;
+        }
+      } finally {
+        batchCancel = null;
+      }
+      if (!cancelled) {
+        overlay.showNotice(`Batch save finished (${done} posts processed).`);
+      }
+    }
+    function buildInlineMenuActions(entry) {
+      const activeItems = getEntryMediaItems(entry);
+      const allItems = getEntryMediaItems(entry, { allSlides: true });
+      return {
+        onOpenOriginal: () => void openEntryOriginal(entry),
+        onForceSave: () => void activateInline(entry, { force: true }),
+        ...allItems.length > activeItems.length ? {
+          onSaveAllSlides: () => void activateInline(entry, { allSlides: true })
+        } : {}
+      };
+    }
     async function selectInlineList(list) {
       const entry = activeInlineEntry;
       activeInlineEntry = null;
       if (!list) {
         setDefaultList(plugin.id, null);
         overlay.showNotice(`New saves from ${plugin.label} go to your inbox.`);
+        return;
+      }
+      if (list.autoDefault) {
+        setDefaultList(plugin.id, null, { clear: true });
+        overlay.showNotice(
+          `New saves from ${plugin.label} will auto-save to "${list.name}".`
+        );
+        if (entry) {
+          await activateInline(entry);
+        }
         return;
       }
       setDefaultList(plugin.id, list);
@@ -4335,12 +7590,17 @@ Content-Type: ${safeType}\r
             }
             continue;
           }
+          const tags = dest.autoTag ? buildAutoTags({
+            site: plugin.id,
+            collection: listName !== plugin.defaultListName ? listName : void 0
+          }) : void 0;
           const result = await performSave({
             candidates: item.candidates,
             imageKey: item.imageKey,
             title: item.title,
             sourceUrl: item.sourceUrl,
-            listId: resolved.list.id
+            listId: resolved.list.id,
+            tags
           });
           if (result.ok) {
             needsAuth = false;
@@ -4416,7 +7676,7 @@ Content-Type: ${safeType}\r
         onActivate: (entry) => void activateInline(entry),
         onContextMenu: (entry, x2, y) => {
           activeInlineEntry = entry;
-          void overlay.openMenu(x2, y);
+          void overlay.openMenu(x2, y, buildInlineMenuActions(entry));
         }
       });
       inlineManager.start();
@@ -4661,6 +7921,16 @@ Content-Type: ${safeType}\r
             isSavedForMode(current.key, dest.mode) ? "saved" : "idle",
             "New saves from this site go to your inbox"
           );
+        }
+        return;
+      }
+      if (list.autoDefault) {
+        setDefaultList(plugin.id, null, { clear: true });
+        overlay.showNotice(
+          `New saves from ${plugin.label} will auto-save to "${list.name}".`
+        );
+        if (current && !busy) {
+          await activate();
         }
         return;
       }
