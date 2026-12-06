@@ -118,7 +118,8 @@ CDNs.
   - **Local folder & filename templates:** Use `{site}`, `{collection}`
     (`{subreddit}` / `{board}`), `{author}` (`{username}`), `{date}`, `{id}`,
     `{title}`, and `{index}`, plus an optional **Put multi-item posts in
-    subfolders** toggle.
+    subfolders** toggle. Also accessible under **Video & local naming templates
+    (optional)** while in Karakeep mode (since videos always download locally).
   - **Karakeep list routing & auto-tags:** Switch a site between **Site default
     list** and **Collection list** (auto-matching/creating lists per subreddit,
     board, or `@handle`), and optionally auto-tag bookmarks (`site`,
@@ -197,7 +198,7 @@ deduplicates link bookmarks, not assets.
    export const example = {
      id: "example",
      label: "Example",
-     description: "Show a save button when you hover an image.",
+     description: "Inject an inline save button into each post action bar.",
      pageMatches: ["https://*.example.com/*"],
      pageIncludePatterns: [], // optional extra @include regexes
      imageHosts: ["https://img.example.com/*"],
@@ -208,6 +209,7 @@ deduplicates link bookmarks, not assets.
      getSourcePageUrl: (img) => img.closest("a")?.href ?? location.href,
      getImageKey: (url) => new URL(url).pathname,
      getImageCandidates: (img) => [img.currentSrc], // optional
+     findInlineTargets: (root) => [], // return { container, getImages / getMediaItems }[]
    };
    ```
 
@@ -224,31 +226,33 @@ cross-site effect.
 ## Development
 
 ```sh
-npm run build        # src/ → karakeep-image-saver.user.js
-npm run check        # fail if the committed bundle is stale
-npm test             # node --test, pure helpers + plugin contract
-npm run lint         # oxlint
-npm run format       # oxfmt
-npm run verify       # lint + format:check + test + check
+npm run build         # src/ → karakeep-image-saver.user.js
+npm run check         # fail if the committed bundle is stale
+npm test              # node --test, pure helpers + plugin contract
+npm run test:coverage # node --test with built-in V8 coverage report
+npm run lint          # oxlint
+npm run format        # oxfmt
+npm run verify        # lint + format:check + test + check
 ```
 
 `src/core/` is site-agnostic:
 
 | File | Responsibility |
 |---|---|
-| `index.js` | bootstrap, hover/inline orchestration, batch saves, list selection |
+| `index.js` | bootstrap: plugin lookup, inline manager, native sync, GM menu wiring |
+| `save-controller.js` | injectable save orchestration, collection routing, batch saves, native sync |
 | `inline.js` | inline action-bar Shadow DOM buttons + `MutationObserver` sync |
 | `destination.js` | per-site destination mode (`karakeep` / `local`) and folder sanitizer |
-| `download.js` | local `GM_download` transport with candidate fallback |
-| `targeting.js` | pointer hit-testing, size threshold, URL allowlist gating |
+| `download.js` | local `GM_download` transport with candidate fallback + watchdog |
+| `targeting.js` | size threshold and HTTPS/CDN URL allowlist gating |
 | `config.js` | server URL, API key, custom headers, per-site default lists |
 | `storage.js` | `GM_*` secret storage (fail-closed) and non-secret storage |
-| `saved.js` | local “already saved” memory (tab-safe merge, 2000 cap) |
-| `naming.js` | titles and file names (pure) |
+| `saved.js` | local “already saved” memory (tab-safe merge, 2000 cap, snapshot reads) |
+| `naming.js` | titles, path templates, auto-tags, and file names (pure) |
 | `http.js` | `GM_xmlhttpRequest` transport (fail-closed), `SaveError` |
-| `karakeep.js` | API calls (assets, bookmarks, lists, connection test) |
+| `karakeep.js` | API calls (assets, bookmarks, lists, tags, connection test) |
 | `save.js` | the save pipeline with the size fallback |
-| `ui.js` | closed Shadow DOM button, settings panel, list menu, toasts |
+| `ui.js` | closed Shadow DOM settings dialog, right-click menu, and notices |
 
 ## Limitations
 

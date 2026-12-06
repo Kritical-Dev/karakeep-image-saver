@@ -1,7 +1,7 @@
 # Distribution plan: personal userscript → public tool for self-hosted Karakeep
 
-Status: implemented (`0.6.0`) — Pinterest + X plugins, Karakeep + Local folder mode, X video/GIF `.mp4` downloads, zero `innerHTML` Trusted Types compliance, and canonical GitHub update URLs wired in `build.mjs`.
-Repo state: `0.6.0`, AGPL-3.0-or-later, `https://github.com/Kritical-Dev/karakeep-image-saver`, Violentmonkey + Tampermonkey target, CI + expanded test suite.
+Status: implemented (`0.13.0`) — Pinterest, X, Instagram, and Reddit inline plugins (with RedGIFs MP4 support), Karakeep + Local folder mode, unified naming templates, collection list routing, auto-tagging, batch saving, JSON backup/restore, zero `innerHTML` Trusted Types compliance, CI least-privilege verification, and canonical GitHub update URLs wired in `build.mjs`.
+Repo state: `0.13.0`, AGPL-3.0-or-later, `https://github.com/Kritical-Dev/karakeep-image-saver`, Violentmonkey + Tampermonkey target, CI + 122 unit tests.
 Scope: this file, `README.md`, `CHANGELOG.md`, `LICENSE`; `archive/` is excluded from all of it.
 
 ---
@@ -294,10 +294,10 @@ menu, bad key, old server if available}.
    `GM_*` APIs are kept and missing grants fail closed explicitly.
 2. **Licence (decided):** `AGPL-3.0-or-later` (matching upstream Karakeep),
    added as `LICENSE`.
-3. **Canonical install / update URL (pending):** Once a public Git repository or
-   Greasy Fork listing exists, add `@homepageURL`, `@supportURL`, `@updateURL`,
-   and `@downloadURL` to `build.mjs` and publish `sha256sum` checksums alongside
-   each tagged release.
+3. **Canonical install / update URL (implemented):** `@homepageURL`, `@supportURL`,
+   `@updateURL`, and `@downloadURL` are wired in `build.mjs` (currently tracking
+   `main`; can move to tagged release assets with `sha256sum` checksums as
+   public adoption grows).
 
 ---
 

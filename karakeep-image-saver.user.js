@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.12.1
+// @version      0.13.0
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -170,6 +170,158 @@
     return tags;
   }
 
+  // src/plugins/shared/dedupe.js
+  function createTtlDeduper(ttlMs, maxEntries = 40) {
+    const recent = /* @__PURE__ */ new Map();
+    return function shouldAllow(key, now = Date.now()) {
+      if (!key) return false;
+      const prev = recent.get(key);
+      if (prev !== void 0 && now - prev < ttlMs) return false;
+      recent.set(key, now);
+      if (recent.size > maxEntries) {
+        for (const [entryKey, ts] of recent) {
+          if (now - ts >= ttlMs) recent.delete(entryKey);
+        }
+      }
+      return true;
+    };
+  }
+
+  // src/plugins/shared/react-fiber.js
+  var MAX_FIBER_HOPS = 80;
+  var MAX_ARRAY_LENGTH = 200;
+  var MAX_HOOK_NODES = 24;
+  function safeIsArray(value) {
+    try {
+      return Array.isArray(value);
+    } catch {
+      return false;
+    }
+  }
+  function safeArrayLength(arr, maxLength = MAX_ARRAY_LENGTH) {
+    try {
+      const len = Number(arr.length);
+      if (!Number.isFinite(len) || len <= 0) return 0;
+      return Math.min(Math.floor(len), maxLength);
+    } catch {
+      return 0;
+    }
+  }
+  function isDomOrWindowObject(value) {
+    try {
+      if (!value || typeof value !== "object") return false;
+      if (typeof value.nodeType === "number") return true;
+      if (value.window === value) return true;
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  function isReactElement(value) {
+    try {
+      return Boolean(
+        value && typeof value === "object" && value.$$typeof != null
+      );
+    } catch {
+      return true;
+    }
+  }
+  function inspectMemoizedState(state, extractFromObject) {
+    let cursor = state;
+    for (let i = 0; i < MAX_HOOK_NODES && cursor && typeof cursor === "object"; i += 1) {
+      let hasHookShape = false;
+      let value;
+      let next;
+      try {
+        hasHookShape = "memoizedState" in cursor || "next" in cursor;
+        value = hasHookShape ? cursor.memoizedState : cursor;
+        next = hasHookShape ? cursor.next : null;
+      } catch {
+        break;
+      }
+      if (value && typeof value === "object") {
+        const result = extractFromObject(value);
+        if (result && result.length > 0) return result;
+      }
+      if (!hasHookShape) break;
+      cursor = next;
+    }
+    return [];
+  }
+  function extractFromReactElement(element, extractFromObject) {
+    if (!element || typeof element !== "object") return [];
+    try {
+      const raw = element.wrappedJSObject || element;
+      const keys = Object.keys(raw);
+      const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
+      if (propsKey) {
+        try {
+          const fromProps = extractFromObject(raw[propsKey]);
+          if (fromProps && fromProps.length > 0) return fromProps;
+        } catch {
+        }
+      }
+      const fiberKey = keys.find(
+        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")
+      );
+      if (!fiberKey) return [];
+      let cursor;
+      try {
+        cursor = raw[fiberKey];
+      } catch {
+        return [];
+      }
+      for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
+        let memoizedProps;
+        let pendingProps;
+        let memoizedState;
+        try {
+          memoizedProps = cursor.memoizedProps;
+          pendingProps = cursor.pendingProps;
+          memoizedState = cursor.memoizedState;
+        } catch {
+          break;
+        }
+        const fromMemoized = extractFromObject(memoizedProps);
+        if (fromMemoized && fromMemoized.length > 0) return fromMemoized;
+        if (pendingProps && pendingProps !== memoizedProps) {
+          const fromPending = extractFromObject(pendingProps);
+          if (fromPending && fromPending.length > 0) return fromPending;
+        }
+        if (memoizedState && typeof memoizedState === "object") {
+          const fromState = inspectMemoizedState(
+            memoizedState,
+            extractFromObject
+          );
+          if (fromState.length > 0) return fromState;
+        }
+        try {
+          cursor = cursor.return;
+        } catch {
+          break;
+        }
+      }
+    } catch {
+      return [];
+    }
+    return [];
+  }
+
+  // src/plugins/shared/srcset.js
+  function parseSrcset(srcset) {
+    if (!srcset) return [];
+    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+      const [url, descriptor] = part.split(/\s+/);
+      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
+      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
+      return {
+        url,
+        width: width ? Number(width[1]) : void 0,
+        density: density ? Number(density[1]) : void 0
+      };
+    }).filter((entry) => Boolean(entry.url));
+  }
+
   // src/plugins/instagram-media.js
   var INSTAGRAM_HOST = /^(?:(?:www|m)\.)?instagram\.com$/i;
   var FBCDN_MEDIA_HOST = /^(?:scontent|video|instagram)(?:[.-][a-z0-9-]+)*\.fbcdn\.net$/i;
@@ -182,11 +334,8 @@
   var DEFAULT_IG_APP_ID = "936619743392459";
   var INFO_API_TIMEOUT_MS = 15e3;
   var MAX_INFO_CACHE = 100;
-  var MAX_FIBER_HOPS = 80;
   var MAX_WALK_DEPTH = 14;
   var MAX_VISITED_OBJECTS = 800;
-  var MAX_ARRAY_LENGTH = 200;
-  var MAX_HOOK_NODES = 24;
   var MAX_SCRIPTS_TO_SCAN = 120;
   var MAX_SCRIPT_CHARS = 2e6;
   var PRIORITY_KEYS = /* @__PURE__ */ new Set([
@@ -273,19 +422,7 @@
       return rawUrl;
     }
   }
-  function parseInstagramSrcset(srcset) {
-    if (!srcset) return [];
-    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : void 0,
-        density: density ? Number(density[1]) : void 0
-      };
-    }).filter((entry) => Boolean(entry.url));
-  }
+  var parseInstagramSrcset = parseSrcset;
   function instagramImageCandidates(imageUrl, srcset) {
     const entries = [];
     const seen = /* @__PURE__ */ new Set();
@@ -355,41 +492,6 @@
       id = id * 64n + BigInt(idx);
     }
     return id > 0n ? id.toString() : null;
-  }
-  function safeIsArray(value) {
-    try {
-      return Array.isArray(value);
-    } catch {
-      return false;
-    }
-  }
-  function safeArrayLength(arr) {
-    try {
-      const len = Number(arr.length);
-      if (!Number.isFinite(len) || len <= 0) return 0;
-      return Math.min(Math.floor(len), MAX_ARRAY_LENGTH);
-    } catch {
-      return 0;
-    }
-  }
-  function isDomOrWindowObject(value) {
-    try {
-      if (!value || typeof value !== "object") return false;
-      if (typeof value.nodeType === "number") return true;
-      if (value.window === value) return true;
-      return false;
-    } catch {
-      return true;
-    }
-  }
-  function isReactElement(value) {
-    try {
-      return Boolean(
-        value && typeof value === "object" && value.$$typeof != null
-      );
-    } catch {
-      return true;
-    }
   }
   function selectBestVersionUrls(versions) {
     if (!safeIsArray(versions)) return [];
@@ -623,91 +725,11 @@
     }
     return walk(root, 0) || fallbackUrls;
   }
-  function extractFromMemoizedState(state, options) {
-    let cursor = state;
-    for (let i = 0; i < MAX_HOOK_NODES && cursor && typeof cursor === "object"; i += 1) {
-      let hasHookShape = false;
-      let value;
-      let next;
-      try {
-        hasHookShape = "memoizedState" in cursor || "next" in cursor;
-        value = hasHookShape ? cursor.memoizedState : cursor;
-        next = hasHookShape ? cursor.next : null;
-      } catch {
-        break;
-      }
-      if (value && typeof value === "object") {
-        const urls = extractInstagramMediaFromObject(value, options);
-        if (urls.length > 0) return urls;
-      }
-      if (!hasHookShape) break;
-      cursor = next;
-    }
-    return [];
-  }
   function extractInstagramMediaFromReactTree(element, options = {}) {
-    if (!element || typeof element !== "object") return [];
-    try {
-      const raw = element.wrappedJSObject || element;
-      const keys = Object.keys(raw);
-      const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
-      if (propsKey) {
-        try {
-          const fromProps = extractInstagramMediaFromObject(
-            raw[propsKey],
-            options
-          );
-          if (fromProps.length > 0) return fromProps;
-        } catch {
-        }
-      }
-      const fiberKey = keys.find(
-        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")
-      );
-      if (!fiberKey) return [];
-      let cursor;
-      try {
-        cursor = raw[fiberKey];
-      } catch {
-        return [];
-      }
-      for (let hop = 0; hop < MAX_FIBER_HOPS && cursor; hop += 1) {
-        let memoizedProps;
-        let pendingProps;
-        let memoizedState;
-        try {
-          memoizedProps = cursor.memoizedProps;
-          pendingProps = cursor.pendingProps;
-          memoizedState = cursor.memoizedState;
-        } catch {
-          break;
-        }
-        const fromMemoized = extractInstagramMediaFromObject(
-          memoizedProps,
-          options
-        );
-        if (fromMemoized.length > 0) return fromMemoized;
-        if (pendingProps && pendingProps !== memoizedProps) {
-          const fromPending = extractInstagramMediaFromObject(
-            pendingProps,
-            options
-          );
-          if (fromPending.length > 0) return fromPending;
-        }
-        if (memoizedState && typeof memoizedState === "object") {
-          const fromState = extractFromMemoizedState(memoizedState, options);
-          if (fromState.length > 0) return fromState;
-        }
-        try {
-          cursor = cursor.return;
-        } catch {
-          break;
-        }
-      }
-    } catch {
-      return [];
-    }
-    return [];
+    return extractFromReactElement(
+      element,
+      (node) => extractInstagramMediaFromObject(node, options)
+    );
   }
   function extractInstagramMediaFromScripts(scripts, { shortcode, mediaId, handle, mediaIndex = 0, preferType } = {}) {
     if (!scripts || !shortcode && !mediaId && !handle) return [];
@@ -1435,7 +1457,7 @@
       return cleanInstagramTitle(raw);
     },
     observeNativeSave(onNativeSave) {
-      const recentSaves = /* @__PURE__ */ new Map();
+      const allowSave = createTtlDeduper(NATIVE_SAVE_DEDUPE_MS);
       const onClick = (event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
           return;
@@ -1457,16 +1479,7 @@
         const dedupeKey = images.map(
           (img) => normalizeInstagramMediaUrl(img.currentSrc || img.src || "")
         ).filter(Boolean).sort().join("|");
-        if (!dedupeKey) return;
-        const now = Date.now();
-        const prev = recentSaves.get(dedupeKey);
-        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS) return;
-        recentSaves.set(dedupeKey, now);
-        if (recentSaves.size > 40) {
-          for (const [key, ts] of recentSaves) {
-            if (now - ts >= NATIVE_SAVE_DEDUPE_MS) recentSaves.delete(key);
-          }
-        }
+        if (!allowSave(dedupeKey)) return;
         onNativeSave({
           images,
           listName: DEFAULT_INSTAGRAM_LIST_NAME,
@@ -1482,40 +1495,6 @@
 
   // src/core/targeting.js
   var MIN_IMAGE_SIZE = 120;
-  function containsPoint(element, x2, y) {
-    const rect = element.getBoundingClientRect();
-    return x2 >= rect.left && x2 <= rect.right && y >= rect.top && y <= rect.bottom;
-  }
-  function isImageElement(element) {
-    if (!element) return false;
-    if (typeof HTMLImageElement !== "undefined") {
-      return element instanceof HTMLImageElement;
-    }
-    return element.tagName === "IMG";
-  }
-  function isDomElement(element) {
-    if (!element) return false;
-    if (typeof Element !== "undefined") {
-      return element instanceof Element;
-    }
-    return typeof element.closest === "function";
-  }
-  function findImageAt(x2, y, ownHost, elementsFromPoint = (px, py) => document.elementsFromPoint(px, py)) {
-    const elements = elementsFromPoint(x2, y);
-    for (const element of elements) {
-      if (element === ownHost) continue;
-      if (isImageElement(element)) return element;
-    }
-    for (const element of elements.slice(0, 8)) {
-      if (!isDomElement(element) || element === ownHost) continue;
-      const scope = element.closest("a, picture, figure, [role='link']");
-      if (!scope) continue;
-      for (const img of scope.querySelectorAll("img")) {
-        if (containsPoint(img, x2, y)) return img;
-      }
-    }
-    return null;
-  }
   function isLargeEnough(img, rect) {
     const width = Math.max(rect.width, img.naturalWidth || 0);
     const height = Math.max(rect.height, img.naturalHeight || 0);
@@ -1683,19 +1662,7 @@
       return void 0;
     }
   }
-  function parseSrcset(srcset) {
-    if (!srcset) return [];
-    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : void 0,
-        density: density ? Number(density[1]) : void 0
-      };
-    }).filter((entry) => Boolean(entry.url));
-  }
+  var parseSrcset2 = parseSrcset;
   function pinimgImageCandidates(imageUrl, srcset) {
     if (!isPinimgUrl(imageUrl)) return [];
     const currentRank = pinimgSizeRank(imageUrl) ?? 0;
@@ -1712,7 +1679,7 @@
       if (rank <= currentRank) continue;
       add(pinimgUrlWithSize(imageUrl, size), rank);
     }
-    for (const candidate of parseSrcset(srcset)) {
+    for (const candidate of parseSrcset2(srcset)) {
       if (!isPinimgUrl(candidate.url)) continue;
       const rank = pinimgSizeRank(candidate.url);
       add(candidate.url, rank ?? candidate.width ?? candidate.density ?? 0);
@@ -1993,7 +1960,7 @@
     },
     observeNativeSave(onNativeSave) {
       let pendingPicker = null;
-      const recentSaves = /* @__PURE__ */ new Map();
+      const allowSave = createTtlDeduper(NATIVE_SAVE_DEDUPE_MS2);
       const activeObservers = /* @__PURE__ */ new Set();
       const emitSave = (img, rawBoardName) => {
         const listName = mapBoardToListName(rawBoardName);
@@ -2001,15 +1968,7 @@
         const src = img.currentSrc || img.src || "";
         if (!isPinimgUrl(src)) return;
         const dedupeKey = `${normalizePinimgUrl(src)}\0${listName.toLowerCase()}`;
-        const now = Date.now();
-        const prev = recentSaves.get(dedupeKey);
-        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS2) return;
-        recentSaves.set(dedupeKey, now);
-        if (recentSaves.size > 40) {
-          for (const [key, ts] of recentSaves) {
-            if (now - ts >= NATIVE_SAVE_DEDUPE_MS2) recentSaves.delete(key);
-          }
-        }
+        if (!allowSave(dedupeKey)) return;
         onNativeSave({ img, listName });
       };
       const resolvePendingImage = (scope) => {
@@ -2245,12 +2204,12 @@
     }
     return urls;
   }
-  async function getRedgifsGuestToken(fetchJson, { forceRefresh = false } = {}) {
+  async function getRedgifsGuestToken(fetchJson, { failedToken } = {}) {
     const now = Date.now();
-    if (!forceRefresh && cachedRedgifsToken && now < cachedRedgifsToken.expiresAt) {
+    if (cachedRedgifsToken && cachedRedgifsToken.value !== failedToken && now < cachedRedgifsToken.expiresAt) {
       return cachedRedgifsToken.value;
     }
-    if (!forceRefresh && inFlightRedgifsToken) {
+    if (inFlightRedgifsToken) {
       return inFlightRedgifsToken;
     }
     const pending = (async () => {
@@ -2292,13 +2251,14 @@
       }
     });
     let payload;
+    let usedToken;
     try {
-      const token = await getRedgifsGuestToken(fetchJson);
-      payload = await queryWithToken(token);
+      usedToken = await getRedgifsGuestToken(fetchJson);
+      payload = await queryWithToken(usedToken);
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
         const freshToken = await getRedgifsGuestToken(fetchJson, {
-          forceRefresh: true
+          failedToken: usedToken
         });
         payload = await queryWithToken(freshToken);
       } else {
@@ -2359,19 +2319,7 @@
       return void 0;
     }
   }
-  function parseRedditSrcset(srcset) {
-    if (!srcset) return [];
-    return String(srcset).split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
-      const [url, descriptor] = part.split(/\s+/);
-      const width = descriptor ? /^([\d.]+)w$/i.exec(descriptor) : null;
-      const density = descriptor ? /^([\d.]+)x$/i.exec(descriptor) : null;
-      return {
-        url,
-        width: width ? Number(width[1]) : void 0,
-        density: density ? Number(density[1]) : void 0
-      };
-    }).filter((entry) => Boolean(entry.url));
-  }
+  var parseRedditSrcset = parseSrcset;
   function redditImageCandidates(imageUrl, srcset, extraUrls = []) {
     const entries = [];
     const seen = /* @__PURE__ */ new Set();
@@ -2474,7 +2422,7 @@
     const oembedHtml = source.secure_media?.oembed?.html || source.media?.oembed?.html || "";
     const oembedProvider = source.secure_media?.oembed?.provider_name || source.media?.oembed?.provider_name || "";
     const domainLower = String(source.domain || "").toLowerCase();
-    if (domainLower === "redgifs.com" || domainLower.endsWith(".redgifs.com") || oembedProvider === "RedGIFs") {
+    if (domainLower === "redgifs.com" || domainLower.endsWith(".redgifs.com") || String(oembedProvider).toLowerCase() === "redgifs") {
       const redgifsId = extractRedgifsId(oembedHtml) || extractRedgifsId(source.url_overridden_by_dest || source.url || "");
       if (redgifsId) {
         return { type: "redgifs", redgifsId };
@@ -3180,7 +3128,7 @@
       return cleanRedditTitle(raw);
     },
     observeNativeSave(onNativeSave) {
-      const recentSaves = /* @__PURE__ */ new Map();
+      const allowSave = createTtlDeduper(NATIVE_SAVE_DEDUPE_MS3);
       const onClick = (event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
           return;
@@ -3196,16 +3144,7 @@
         );
         if (images.length === 0) return;
         const dedupeKey = images.map((img) => normalizeRedditMediaUrl(img.currentSrc || img.src || "")).filter(Boolean).sort().join("|");
-        if (!dedupeKey) return;
-        const now = Date.now();
-        const prev = recentSaves.get(dedupeKey);
-        if (prev && now - prev < NATIVE_SAVE_DEDUPE_MS3) return;
-        recentSaves.set(dedupeKey, now);
-        if (recentSaves.size > 40) {
-          for (const [key, ts] of recentSaves) {
-            if (now - ts >= NATIVE_SAVE_DEDUPE_MS3) recentSaves.delete(key);
-          }
-        }
+        if (!allowSave(dedupeKey)) return;
         onNativeSave({
           images,
           listName: DEFAULT_REDDIT_LIST_NAME,
@@ -3220,11 +3159,8 @@
   };
 
   // src/plugins/x-video.js
-  var MAX_FIBER_HOPS2 = 80;
   var MAX_WALK_DEPTH2 = 14;
   var MAX_VISITED_OBJECTS2 = 800;
-  var MAX_ARRAY_LENGTH2 = 200;
-  var MAX_HOOK_NODES2 = 24;
   var PRIORITY_KEYS2 = /* @__PURE__ */ new Set([
     "variants",
     "video_info",
@@ -3286,25 +3222,9 @@
       return false;
     }
   }
-  function safeIsArray2(value) {
-    try {
-      return Array.isArray(value);
-    } catch {
-      return false;
-    }
-  }
-  function safeArrayLength2(arr) {
-    try {
-      const len = Number(arr.length);
-      if (!Number.isFinite(len) || len <= 0) return 0;
-      return Math.min(Math.floor(len), MAX_ARRAY_LENGTH2);
-    } catch {
-      return 0;
-    }
-  }
   function extractMp4VariantRecords(variants) {
-    if (!safeIsArray2(variants)) return [];
-    const len = safeArrayLength2(variants);
+    if (!safeIsArray(variants)) return [];
+    const len = safeArrayLength(variants);
     const records = [];
     for (let i = 0; i < len; i += 1) {
       let variant;
@@ -3338,25 +3258,6 @@
   function selectBestMp4Urls(variants) {
     return rankMp4VariantRecords(extractMp4VariantRecords(variants));
   }
-  function isDomOrWindowObject2(value) {
-    try {
-      if (!value || typeof value !== "object") return false;
-      if (typeof value.nodeType === "number") return true;
-      if (value.window === value) return true;
-      return false;
-    } catch {
-      return true;
-    }
-  }
-  function isReactElement2(value) {
-    try {
-      return Boolean(
-        value && typeof value === "object" && value.$$typeof != null
-      );
-    } catch {
-      return true;
-    }
-  }
   function extractMp4UrlsFromObject(root) {
     if (!root || typeof root !== "object") return [];
     const visited = /* @__PURE__ */ new WeakSet();
@@ -3383,8 +3284,8 @@
       if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH2 || count >= MAX_VISITED_OBJECTS2) {
         return;
       }
-      if (isDomOrWindowObject2(node)) return;
-      if (depth > 0 && isReactElement2(node)) return;
+      if (isDomOrWindowObject(node)) return;
+      if (depth > 0 && isReactElement(node)) return;
       try {
         if (visited.has(node)) return;
         visited.add(node);
@@ -3392,13 +3293,13 @@
         return;
       }
       count += 1;
-      if (safeIsArray2(node)) {
+      if (safeIsArray(node)) {
         const records = extractMp4VariantRecords(node);
         if (records.length > 0) {
           for (const rec of records) foundVariants.push(rec);
           return;
         }
-        const len = safeArrayLength2(node);
+        const len = safeArrayLength(node);
         for (let i = 0; i < len && count < MAX_VISITED_OBJECTS2; i += 1) {
           let item;
           try {
@@ -3438,83 +3339,8 @@
     }
     return ranked;
   }
-  function extractVideosFromMemoizedState(state) {
-    let cursor = state;
-    for (let i = 0; i < MAX_HOOK_NODES2 && cursor && typeof cursor === "object"; i += 1) {
-      let hasHookShape = false;
-      let value;
-      let next;
-      try {
-        hasHookShape = "memoizedState" in cursor || "next" in cursor;
-        value = hasHookShape ? cursor.memoizedState : cursor;
-        next = hasHookShape ? cursor.next : null;
-      } catch {
-        break;
-      }
-      if (value && typeof value === "object") {
-        const urls = extractMp4UrlsFromObject(value);
-        if (urls.length > 0) return urls;
-      }
-      if (!hasHookShape) break;
-      cursor = next;
-    }
-    return [];
-  }
   function extractVideosFromReactTree(element) {
-    if (!element || typeof element !== "object") return [];
-    try {
-      const raw = element.wrappedJSObject || element;
-      const keys = Object.keys(raw);
-      const propsKey = keys.find((key) => key.startsWith("__reactProps$"));
-      if (propsKey) {
-        try {
-          const directProps = raw[propsKey];
-          const fromProps = extractMp4UrlsFromObject(directProps);
-          if (fromProps.length > 0) return fromProps;
-        } catch {
-        }
-      }
-      const fiberKey = keys.find(
-        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")
-      );
-      if (!fiberKey) return [];
-      let cursor;
-      try {
-        cursor = raw[fiberKey];
-      } catch {
-        return [];
-      }
-      for (let hop = 0; hop < MAX_FIBER_HOPS2 && cursor; hop += 1) {
-        let memoizedProps;
-        let pendingProps;
-        let memoizedState;
-        try {
-          memoizedProps = cursor.memoizedProps;
-          pendingProps = cursor.pendingProps;
-          memoizedState = cursor.memoizedState;
-        } catch {
-          break;
-        }
-        const fromMemoized = extractMp4UrlsFromObject(memoizedProps);
-        if (fromMemoized.length > 0) return fromMemoized;
-        if (pendingProps && pendingProps !== memoizedProps) {
-          const fromPending = extractMp4UrlsFromObject(pendingProps);
-          if (fromPending.length > 0) return fromPending;
-        }
-        if (memoizedState && typeof memoizedState === "object") {
-          const fromState = extractVideosFromMemoizedState(memoizedState);
-          if (fromState.length > 0) return fromState;
-        }
-        try {
-          cursor = cursor.return;
-        } catch {
-          break;
-        }
-      }
-    } catch {
-      return [];
-    }
-    return [];
+    return extractFromReactElement(element, extractMp4UrlsFromObject);
   }
   function collectMediaVideos(mediaList, tweetId) {
     if (!Array.isArray(mediaList)) return [];
@@ -4070,7 +3896,7 @@
       return cleanXTitle(raw);
     },
     observeNativeSave(onNativeSave) {
-      const recentSaves = /* @__PURE__ */ new Map();
+      const allowSave = createTtlDeduper(NATIVE_BOOKMARK_DEDUPE_MS);
       const onClick = (event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
           return;
@@ -4085,16 +3911,7 @@
         const images = modal ? collectModalImages(modal) : article ? collectArticleImages(article) : [];
         if (images.length === 0) return;
         const dedupeKey = images.map((img) => normalizeTwimgMediaUrl(img.currentSrc || img.src || "")).filter(Boolean).sort().join("|");
-        if (!dedupeKey) return;
-        const now = Date.now();
-        const prev = recentSaves.get(dedupeKey);
-        if (prev && now - prev < NATIVE_BOOKMARK_DEDUPE_MS) return;
-        recentSaves.set(dedupeKey, now);
-        if (recentSaves.size > 40) {
-          for (const [key, ts] of recentSaves) {
-            if (now - ts >= NATIVE_BOOKMARK_DEDUPE_MS) recentSaves.delete(key);
-          }
-        }
+        if (!allowSave(dedupeKey)) return;
         onNativeSave({
           images,
           listName: DEFAULT_X_LIST_NAME,
@@ -4156,23 +3973,266 @@
     }
   }
 
+  // src/core/destination.js
+  var DESTINATIONS_KEY = "karakeep.destinations";
+  var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+  var VALID_PLUGIN_ID = /^[a-z0-9_-]{1,32}$/i;
+  var UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}|\p{Cf}/gu;
+  function sanitizeFolderPath(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/\\/g, "/").split("/").map(
+      (segment) => segment.replace(UNSAFE_SEGMENT_CHARS, "").trim().replace(/^\.+|\.+$/g, "")
+    ).filter(
+      (segment) => segment.length > 0 && segment !== "." && segment !== ".."
+    ).join("/");
+  }
+  var UNSAFE_TEMPLATE_CHARS = /[<>:"|?*\\/]|\p{Cc}|\p{Cf}/gu;
+  function sanitizeFilenameTemplate(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(UNSAFE_TEMPLATE_CHARS, "").replace(/\s+/g, " ").trim().slice(0, 120);
+  }
+  function normalizeDestination(raw, pluginId) {
+    const defaultFolder = sanitizeFolderPath(pluginId || "");
+    const defaults = {
+      mode: "karakeep",
+      folder: defaultFolder,
+      filenameTemplate: "",
+      gallerySubfolders: false,
+      karakeepListMode: "default",
+      autoTag: false,
+      syncNativeSave: true
+    };
+    if (!raw || typeof raw !== "object") {
+      return defaults;
+    }
+    return {
+      mode: raw.mode === "local" ? "local" : "karakeep",
+      folder: typeof raw.folder === "string" ? sanitizeFolderPath(raw.folder) : defaultFolder,
+      filenameTemplate: sanitizeFilenameTemplate(raw.filenameTemplate),
+      gallerySubfolders: raw.gallerySubfolders === true,
+      karakeepListMode: raw.karakeepListMode === "collection" ? "collection" : "default",
+      autoTag: raw.autoTag === true,
+      syncNativeSave: raw.syncNativeSave !== false
+    };
+  }
+  function loadAll() {
+    const raw = readStorage(DESTINATIONS_KEY, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  }
+  function getDestination(pluginId) {
+    if (!pluginId) {
+      return normalizeDestination(null, "");
+    }
+    return normalizeDestination(loadAll()[pluginId], pluginId);
+  }
+  function exportAllDestinations() {
+    const all = loadAll();
+    const clean = {};
+    for (const [pluginId, raw] of Object.entries(all)) {
+      if (!pluginId || !raw || typeof raw !== "object") continue;
+      clean[pluginId] = normalizeDestination(raw, pluginId);
+    }
+    return clean;
+  }
+  function importAllDestinations(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const current = loadAll();
+    let importedCount = 0;
+    for (const [pluginId, entry] of Object.entries(raw)) {
+      if (typeof pluginId !== "string" || !VALID_PLUGIN_ID.test(pluginId) || FORBIDDEN_KEYS.has(pluginId)) {
+        continue;
+      }
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      current[pluginId] = normalizeDestination(entry, pluginId);
+      importedCount += 1;
+    }
+    if (importedCount === 0) return false;
+    writeStorage(DESTINATIONS_KEY, current);
+    return true;
+  }
+  function setDestination(pluginId, update) {
+    if (!pluginId) return null;
+    const all = loadAll();
+    const current = normalizeDestination(all[pluginId], pluginId);
+    const next = normalizeDestination({ ...current, ...update }, pluginId);
+    all[pluginId] = next;
+    writeStorage(DESTINATIONS_KEY, all);
+    return next;
+  }
+
+  // src/core/http.js
+  var FETCH_TIMEOUT_MS = 3e4;
+  var SaveError = class extends Error {
+    constructor(code, message, detail, retryable, status) {
+      super(message);
+      this.name = "SaveError";
+      this.code = code;
+      this.detail = detail || "";
+      this.retryable = retryable === true;
+      this.status = status;
+    }
+  };
+  function headerValue(rawHeaders, name) {
+    if (!rawHeaders) return "";
+    const target = name.toLowerCase();
+    for (const line of String(rawHeaders).split(/\r?\n/)) {
+      const separator = line.indexOf(":");
+      if (separator === -1) continue;
+      if (line.slice(0, separator).trim().toLowerCase() === target) {
+        return line.slice(separator + 1).trim();
+      }
+    }
+    return "";
+  }
+  function parseErrorText(text) {
+    if (!text) return "";
+    try {
+      const parsed = JSON.parse(text);
+      const candidates = [parsed?.error, parsed?.error?.message, parsed?.message];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate) {
+          return candidate.slice(0, 300);
+        }
+      }
+    } catch {
+    }
+    return String(text).slice(0, 300);
+  }
+  function httpError(status, detail) {
+    if (status === 0) {
+      return new SaveError(
+        "network",
+        "Couldn't reach Karakeep",
+        detail,
+        false,
+        0
+      );
+    }
+    if (status === 401) {
+      return new SaveError("auth", "Sign in to Karakeep", detail, false, 401);
+    }
+    if (status === 403) {
+      return /scope/i.test(detail) ? new SaveError("auth", "API key is missing a scope", detail, false, 403) : new SaveError(
+        "other",
+        "Karakeep refused the request",
+        detail,
+        false,
+        403
+      );
+    }
+    if (status === 404) {
+      return new SaveError(
+        "not_found",
+        "Karakeep endpoint or item was not found",
+        detail,
+        false,
+        404
+      );
+    }
+    if (status === 413) {
+      return new SaveError(
+        "too_large",
+        "Image is too large for Karakeep",
+        detail,
+        true,
+        413
+      );
+    }
+    if (status === 429) {
+      return new SaveError("rate_limited", "Too many saves", detail, false, 429);
+    }
+    if (status === 400) {
+      return new SaveError(
+        "unsupported",
+        "Karakeep rejected the request",
+        detail,
+        false,
+        400
+      );
+    }
+    return new SaveError(
+      "other",
+      "Karakeep request failed",
+      detail,
+      false,
+      status
+    );
+  }
+  function hasGmRequest() {
+    return typeof GM_xmlhttpRequest === "function";
+  }
+  function gmRequest(options) {
+    return new Promise((resolve, reject) => {
+      try {
+        GM_xmlhttpRequest({
+          method: options.method || "GET",
+          url: options.url,
+          headers: options.headers || {},
+          data: options.data,
+          responseType: options.responseType || "text",
+          anonymous: true,
+          timeout: FETCH_TIMEOUT_MS,
+          onload: resolve,
+          onerror: () => reject(new SaveError("network", "Couldn't reach Karakeep")),
+          ontimeout: () => reject(new SaveError("network", "The request timed out")),
+          onabort: () => reject(new SaveError("network", "The request was aborted"))
+        });
+      } catch (error) {
+        reject(
+          new SaveError("network", error?.message || "Couldn't reach Karakeep")
+        );
+      }
+    });
+  }
+  async function apiRequest(options) {
+    if (!hasGmRequest()) {
+      throw new SaveError(
+        "grant_missing",
+        "This userscript manager isn't providing GM_xmlhttpRequest. Enable the grant and reload."
+      );
+    }
+    const response = await gmRequest(options);
+    return { status: response.status, text: response.responseText || "" };
+  }
+  async function apiJson(options) {
+    const { status, text } = await apiRequest(options);
+    if (status < 200 || status >= 300) {
+      throw httpError(status, parseErrorText(text));
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new SaveError("other", "Karakeep returned an unexpected response");
+    }
+  }
+
   // src/core/saved.js
   var SAVED_KEY = "karakeep.saved";
   var MAX_ENTRIES = 2e3;
+  var FORBIDDEN_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+  var MAX_KEY_LENGTH = 512;
+  var MAX_ID_LENGTH = 256;
+  var MAX_PATH_LENGTH = 512;
   function load() {
     const raw = readStorage(SAVED_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
   }
+  function getSavedSnapshot() {
+    return load();
+  }
   function isLegacyLocalEntry(entry) {
     return typeof entry?.id === "string" && entry.id.startsWith("local:");
   }
-  function isSavedForMode(key, mode = "karakeep") {
-    const entry = load()[key];
+  function isSavedInSnapshot(snapshot, key, mode = "karakeep") {
+    const entry = snapshot?.[key];
     if (!entry) return false;
     if (mode === "local") {
       return Boolean(entry.localPath || isLegacyLocalEntry(entry));
     }
     return Boolean(entry.id && !isLegacyLocalEntry(entry));
+  }
+  function isSavedForMode(key, mode = "karakeep") {
+    return isSavedInSnapshot(load(), key, mode);
   }
   function getKarakeepBookmarkId(key) {
     const entry = load()[key];
@@ -4207,6 +4267,23 @@
   function resetSaved() {
     writeStorage(SAVED_KEY, {});
   }
+  function resetKarakeepSaved() {
+    const current = load();
+    const kept = {};
+    for (const [key, entry] of Object.entries(current)) {
+      if (!entry || typeof entry !== "object" || FORBIDDEN_KEYS2.has(key)) {
+        continue;
+      }
+      const localPath = typeof entry.localPath === "string" && entry.localPath ? entry.localPath : isLegacyLocalEntry(entry) ? entry.id.slice("local:".length) : "";
+      if (localPath) {
+        kept[key] = {
+          at: typeof entry.at === "number" && Number.isFinite(entry.at) ? entry.at : Date.now(),
+          localPath
+        };
+      }
+    }
+    writeStorage(SAVED_KEY, kept);
+  }
   function exportSaved() {
     return load();
   }
@@ -4215,19 +4292,25 @@
       return false;
     }
     const merged = load();
+    let importedCount = 0;
     for (const [key, entry] of Object.entries(entries)) {
-      if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      if (!key || key.length > MAX_KEY_LENGTH || FORBIDDEN_KEYS2.has(key) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
         continue;
       }
       const clean = {};
-      if (typeof entry.id === "string" && entry.id) clean.id = entry.id;
-      if (typeof entry.localPath === "string" && entry.localPath) {
+      if (typeof entry.id === "string" && entry.id && entry.id.length <= MAX_ID_LENGTH) {
+        clean.id = entry.id;
+      }
+      if (typeof entry.localPath === "string" && entry.localPath && entry.localPath.length <= MAX_PATH_LENGTH) {
         clean.localPath = entry.localPath;
       }
       if (!clean.id && !clean.localPath) continue;
       clean.at = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry.at : Date.now();
-      merged[key] = { ...merged[key], ...clean };
+      const existing = Object.hasOwn(merged, key) ? merged[key] : void 0;
+      merged[key] = { ...existing, ...clean };
+      importedCount += 1;
     }
+    if (importedCount === 0) return false;
     const keys = Object.keys(merged);
     if (keys.length > MAX_ENTRIES) {
       keys.sort((a, b) => (merged[a]?.at || 0) - (merged[b]?.at || 0));
@@ -4402,258 +4485,42 @@
     }
     config = normalized;
     if (contextChanged) {
-      resetSaved();
+      resetKarakeepSaved();
     }
     return true;
-  }
-
-  // src/core/destination.js
-  var DESTINATIONS_KEY = "karakeep.destinations";
-  var UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}|\p{Cf}/gu;
-  function sanitizeFolderPath(raw) {
-    if (typeof raw !== "string") return "";
-    return raw.replace(/\\/g, "/").split("/").map(
-      (segment) => segment.replace(UNSAFE_SEGMENT_CHARS, "").trim().replace(/^\.+|\.+$/g, "")
-    ).filter(
-      (segment) => segment.length > 0 && segment !== "." && segment !== ".."
-    ).join("/");
-  }
-  var UNSAFE_TEMPLATE_CHARS = /[<>:"|?*\\/]|\p{Cc}|\p{Cf}/gu;
-  function sanitizeFilenameTemplate(raw) {
-    if (typeof raw !== "string") return "";
-    return raw.replace(UNSAFE_TEMPLATE_CHARS, "").replace(/\s+/g, " ").trim().slice(0, 120);
-  }
-  function normalizeDestination(raw, pluginId) {
-    const defaultFolder = sanitizeFolderPath(pluginId || "");
-    const defaults = {
-      mode: "karakeep",
-      folder: defaultFolder,
-      filenameTemplate: "",
-      gallerySubfolders: false,
-      karakeepListMode: "default",
-      autoTag: false,
-      syncNativeSave: true
-    };
-    if (!raw || typeof raw !== "object") {
-      return defaults;
-    }
-    return {
-      mode: raw.mode === "local" ? "local" : "karakeep",
-      folder: typeof raw.folder === "string" ? sanitizeFolderPath(raw.folder) : defaultFolder,
-      filenameTemplate: sanitizeFilenameTemplate(raw.filenameTemplate),
-      gallerySubfolders: raw.gallerySubfolders === true,
-      karakeepListMode: raw.karakeepListMode === "collection" ? "collection" : "default",
-      autoTag: raw.autoTag === true,
-      syncNativeSave: raw.syncNativeSave !== false
-    };
-  }
-  function loadAll() {
-    const raw = readStorage(DESTINATIONS_KEY, {});
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
-  }
-  function getDestination(pluginId) {
-    if (!pluginId) {
-      return normalizeDestination(null, "");
-    }
-    return normalizeDestination(loadAll()[pluginId], pluginId);
-  }
-  function exportAllDestinations() {
-    const all = loadAll();
-    const clean = {};
-    for (const [pluginId, raw] of Object.entries(all)) {
-      if (!pluginId || !raw || typeof raw !== "object") continue;
-      clean[pluginId] = normalizeDestination(raw, pluginId);
-    }
-    return clean;
-  }
-  function importAllDestinations(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-    const current = loadAll();
-    for (const [pluginId, entry] of Object.entries(raw)) {
-      if (!pluginId || typeof pluginId !== "string") continue;
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      current[pluginId] = normalizeDestination(entry, pluginId);
-    }
-    writeStorage(DESTINATIONS_KEY, current);
-    return true;
-  }
-  function setDestination(pluginId, update) {
-    if (!pluginId) return null;
-    const all = loadAll();
-    const current = normalizeDestination(all[pluginId], pluginId);
-    const next = normalizeDestination({ ...current, ...update }, pluginId);
-    all[pluginId] = next;
-    writeStorage(DESTINATIONS_KEY, all);
-    return next;
-  }
-
-  // src/core/http.js
-  var FETCH_TIMEOUT_MS = 3e4;
-  var SaveError = class extends Error {
-    constructor(code, message, detail, retryable, status) {
-      super(message);
-      this.name = "SaveError";
-      this.code = code;
-      this.detail = detail || "";
-      this.retryable = retryable === true;
-      this.status = status;
-    }
-  };
-  function headerValue(rawHeaders, name) {
-    if (!rawHeaders) return "";
-    const target = name.toLowerCase();
-    for (const line of String(rawHeaders).split(/\r?\n/)) {
-      const separator = line.indexOf(":");
-      if (separator === -1) continue;
-      if (line.slice(0, separator).trim().toLowerCase() === target) {
-        return line.slice(separator + 1).trim();
-      }
-    }
-    return "";
-  }
-  function parseErrorText(text) {
-    if (!text) return "";
-    try {
-      const parsed = JSON.parse(text);
-      const candidates = [parsed?.error, parsed?.error?.message, parsed?.message];
-      for (const candidate of candidates) {
-        if (typeof candidate === "string" && candidate) {
-          return candidate.slice(0, 300);
-        }
-      }
-    } catch {
-    }
-    return String(text).slice(0, 300);
-  }
-  function httpError(status, detail) {
-    if (status === 0) {
-      return new SaveError(
-        "network",
-        "Couldn't reach Karakeep",
-        detail,
-        false,
-        0
-      );
-    }
-    if (status === 401) {
-      return new SaveError("auth", "Sign in to Karakeep", detail, false, 401);
-    }
-    if (status === 403) {
-      return /scope/i.test(detail) ? new SaveError("auth", "API key is missing a scope", detail, false, 403) : new SaveError(
-        "other",
-        "Karakeep refused the request",
-        detail,
-        false,
-        403
-      );
-    }
-    if (status === 404) {
-      return new SaveError(
-        "not_found",
-        "Karakeep endpoint or item was not found",
-        detail,
-        false,
-        404
-      );
-    }
-    if (status === 413) {
-      return new SaveError(
-        "too_large",
-        "Image is too large for Karakeep",
-        detail,
-        true,
-        413
-      );
-    }
-    if (status === 429) {
-      return new SaveError("rate_limited", "Too many saves", detail, false, 429);
-    }
-    if (status === 400) {
-      return new SaveError(
-        "unsupported",
-        "Karakeep rejected the request",
-        detail,
-        false,
-        400
-      );
-    }
-    return new SaveError(
-      "other",
-      "Karakeep request failed",
-      detail,
-      false,
-      status
-    );
-  }
-  function hasGmRequest() {
-    return typeof GM_xmlhttpRequest === "function";
-  }
-  function gmRequest(options) {
-    return new Promise((resolve, reject) => {
-      try {
-        GM_xmlhttpRequest({
-          method: options.method || "GET",
-          url: options.url,
-          headers: options.headers || {},
-          data: options.data,
-          responseType: options.responseType || "text",
-          anonymous: true,
-          timeout: FETCH_TIMEOUT_MS,
-          onload: resolve,
-          onerror: () => reject(new SaveError("network", "Couldn't reach Karakeep")),
-          ontimeout: () => reject(new SaveError("network", "The request timed out")),
-          onabort: () => reject(new SaveError("network", "The request was aborted"))
-        });
-      } catch (error) {
-        reject(
-          new SaveError("network", error?.message || "Couldn't reach Karakeep")
-        );
-      }
-    });
-  }
-  async function apiRequest(options) {
-    if (!hasGmRequest()) {
-      throw new SaveError(
-        "grant_missing",
-        "This userscript manager isn't providing GM_xmlhttpRequest. Enable the grant and reload."
-      );
-    }
-    const response = await gmRequest(options);
-    return { status: response.status, text: response.responseText || "" };
-  }
-  async function apiJson(options) {
-    const { status, text } = await apiRequest(options);
-    if (status < 200 || status >= 300) {
-      throw httpError(status, parseErrorText(text));
-    }
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new SaveError("other", "Karakeep returned an unexpected response");
-    }
   }
 
   // src/core/download.js
+  var VIDEO_DOWNLOAD_TIMEOUT_MS = 12e4;
   var FORMAT_TO_EXT = {
     jpg: ".jpg",
     jpeg: ".jpg",
     png: ".png",
     webp: ".webp",
     gif: ".gif",
-    mp4: ".mp4"
+    mp4: ".mp4",
+    webm: ".webm"
   };
   var EXT_TO_CONTENT_TYPE = {
     ".jpg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
     ".gif": "image/gif",
-    ".mp4": "video/mp4"
+    ".mp4": "video/mp4",
+    ".webm": "video/webm"
   };
   function hasGmDownload() {
     return typeof GM_download === "function";
   }
   function inferExtensionFromUrl(rawUrl, mediaType) {
-    if (mediaType === "video") return ".mp4";
+    if (mediaType === "video") {
+      try {
+        const pathname = new URL(rawUrl).pathname.toLowerCase();
+        if (pathname.endsWith(".webm")) return ".webm";
+      } catch {
+      }
+      return ".mp4";
+    }
     try {
       const url = new URL(rawUrl);
       const queryFormat = (url.searchParams.get("format") || "").toLowerCase();
@@ -4680,14 +4547,21 @@
   }) {
     const ext = inferExtensionFromUrl(url, mediaType);
     const contentType = EXT_TO_CONTENT_TYPE[ext];
-    const templateContext = {
+    const rawTitle = String(title ?? "").replace(/\s*\(\d+\/\d+\)\s*$/, "").trim() || String(title ?? "");
+    const templateHasIndex = typeof filenameTemplate === "string" && /\{index\}/i.test(filenameTemplate);
+    const fileContext = {
       ...meta,
-      title,
+      title: templateHasIndex ? rawTitle : title,
+      index
+    };
+    const folderContext = {
+      ...meta,
+      title: rawTitle,
       index
     };
     let fileName;
     if (typeof filenameTemplate === "string" && filenameTemplate.trim()) {
-      const renderedStem = renderPathTemplate(filenameTemplate, templateContext, {
+      const renderedStem = renderPathTemplate(filenameTemplate, fileContext, {
         allowSlashes: false,
         maxLength: 80
       });
@@ -4703,7 +4577,7 @@
       );
     }
     const safeFile = fileName.replace(/[\\/]/g, "_");
-    const renderedFolder = typeof folder === "string" && folder.includes("{") ? renderPathTemplate(folder, templateContext, { allowSlashes: true }) : folder;
+    const renderedFolder = typeof folder === "string" && folder.includes("{") ? renderPathTemplate(folder, folderContext, { allowSlashes: true }) : folder;
     const parts = [];
     const safeFolder = sanitizeFolderPath(renderedFolder);
     if (safeFolder) parts.push(safeFolder);
@@ -4714,7 +4588,7 @@
     parts.push(safeFile);
     return parts.join("/");
   }
-  function gmDownloadOnce({ url, name, mediaType }) {
+  function gmDownloadOnce({ url, name, mediaType, timeoutMs }) {
     if (!hasGmDownload()) {
       return Promise.reject(
         new SaveError(
@@ -4723,17 +4597,31 @@
         )
       );
     }
+    const effectiveTimeout = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : mediaType === "video" ? VIDEO_DOWNLOAD_TIMEOUT_MS : FETCH_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let handle;
+      let watchdog;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (watchdog !== void 0) {
+          clearTimeout(watchdog);
+          watchdog = void 0;
+        }
+        fn(value);
+      };
       try {
         const options = {
           url,
           name,
           saveAs: false,
-          timeout: FETCH_TIMEOUT_MS,
-          onload: () => resolve(),
+          timeout: effectiveTimeout,
+          onload: () => finish(resolve),
           onerror: (detail) => {
             const reason = typeof detail?.error === "string" ? detail.error : typeof detail?.details === "string" ? detail.details : "";
-            reject(
+            finish(
+              reject,
               new SaveError(
                 "network",
                 reason ? `Download failed (${reason})` : "Couldn't download file",
@@ -4742,16 +4630,33 @@
               )
             );
           },
-          ontimeout: () => reject(new SaveError("network", "The download timed out", "", true))
+          ontimeout: () => finish(
+            reject,
+            new SaveError("network", "The download timed out", "", true)
+          )
         };
         if (mediaType !== "video") {
           options.headers = {
             Accept: "image/jpeg,image/png,image/webp,image/gif"
           };
         }
-        GM_download(options);
+        watchdog = setTimeout(
+          () => {
+            try {
+              handle?.abort?.();
+            } catch {
+            }
+            finish(
+              reject,
+              new SaveError("network", "The download timed out", "", true)
+            );
+          },
+          effectiveTimeout + Math.min(2e3, effectiveTimeout)
+        );
+        handle = GM_download(options);
       } catch (error) {
-        reject(
+        finish(
+          reject,
           new SaveError(
             "network",
             error?.message || "Couldn't start download",
@@ -5197,33 +5102,6 @@ Content-Type: ${safeType}\r
     error: "Couldn't save image"
   };
   var STYLES = `
-  .ks-button {
-    position: fixed;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 0;
-    border-radius: 10px;
-    background: rgba(20, 20, 22, 0.92);
-    color: #fff;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-    cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms ease, background 120ms ease;
-    font: inherit;
-  }
-  .ks-button.visible { opacity: 1; pointer-events: auto; }
-  .ks-button[data-state="saved"] { background: #2e7d32; }
-  .ks-button[data-state="error"] { background: #b3261e; }
-  .ks-button svg { width: 18px; height: 18px; }
-  .ks-button .spin { animation: ks-spin 800ms linear infinite; }
-  @keyframes ks-spin { to { transform: rotate(360deg); } }
-
   .ks-panel {
     position: fixed;
     top: 50%;
@@ -5232,6 +5110,8 @@ Content-Type: ${safeType}\r
     display: none;
     box-sizing: border-box;
     width: min(340px, calc(100vw - 32px));
+    max-height: 85vh;
+    overflow-y: auto;
     padding: 16px;
     border-radius: 14px;
     background: #17171a;
@@ -5401,7 +5281,6 @@ Content-Type: ${safeType}\r
     margin: 5px 4px;
     background: rgba(255, 255, 255, 0.1);
   }
-  .ks-panel { max-height: 85vh; overflow-y: auto; }
   .ks-notice {
     position: fixed;
     right: 16px;
@@ -5481,14 +5360,9 @@ Content-Type: ${safeType}\r
     font-size: 11px;
     color: #7a7a82;
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ks-button { transition: none; }
-    .ks-button .spin { animation-duration: 2s; }
-  }
 `;
-  var BUTTON_SIZE = 36;
-  var GAP = 8;
+  var MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024;
+  var FOCUSABLE_SELECTOR = 'button:not([disabled]), input:not([disabled]):not(.ks-sr-only), select:not([disabled]), textarea:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])';
   var Overlay = class {
     constructor(handlers) {
       this.handlers = handlers;
@@ -5497,21 +5371,13 @@ Content-Type: ${safeType}\r
       this.menuRequestId = 0;
       this.noticeTimer = void 0;
       this.closeTimer = void 0;
+      this.previouslyFocused = null;
       this.host = document.createElement("div");
       this.host.setAttribute("data-karakeep-image-saver", "");
       this.host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;";
       this.shadow = this.host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = STYLES;
-      this.button = document.createElement("button");
-      this.button.type = "button";
-      this.button.className = "ks-button";
-      this.button.dataset.state = "idle";
-      this.button.replaceChildren(createIcon("idle"));
-      this.button.title = TITLES.idle;
-      this.button.setAttribute("aria-label", TITLES.idle);
-      this.button.setAttribute("aria-hidden", "true");
-      this.button.tabIndex = -1;
       this.liveRegion = document.createElement("div");
       this.liveRegion.className = "ks-sr-only";
       this.liveRegion.setAttribute("role", "status");
@@ -5521,35 +5387,47 @@ Content-Type: ${safeType}\r
       this.notice.setAttribute("role", "status");
       this.panel = this.createPanel();
       this.menu = this.createMenu();
-      for (const eventName of ["pointerdown", "mousedown", "mouseup"]) {
-        this.button.addEventListener(eventName, (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-      }
-      this.button.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.handlers.onActivate();
-      });
-      this.button.addEventListener(
-        "mouseenter",
-        () => this.handlers.onHoverStart()
-      );
-      this.button.addEventListener(
-        "mouseleave",
-        () => this.handlers.onHoverEnd()
-      );
-      this.button.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void this.openMenu(event.clientX, event.clientY);
-      });
       for (const eventName of ["pointerdown", "click"]) {
         this.panel.root.addEventListener(eventName, (event) => {
           event.stopPropagation();
         });
       }
+      this.panel.root.addEventListener("keydown", (event) => {
+        if (event.key !== "Tab" || !this.settingsOpen) return;
+        const focusable = Array.from(
+          this.panel.root.querySelectorAll(FOCUSABLE_SELECTOR)
+        ).filter((node) => node.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = this.shadow.activeElement;
+        if (event.shiftKey && (active === first || !focusable.includes(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !focusable.includes(active))) {
+          event.preventDefault();
+          first.focus();
+        }
+      });
+      this.menu.addEventListener("keydown", (event) => {
+        if (!this.menuOpen) return;
+        const items = Array.from(this.menu.querySelectorAll(".ks-menu-item"));
+        if (items.length === 0) return;
+        const currentIdx = items.indexOf(this.shadow.activeElement);
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          items[(currentIdx + 1) % items.length].focus();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          items[(currentIdx - 1 + items.length) % items.length].focus();
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          items[0].focus();
+        } else if (event.key === "End") {
+          event.preventDefault();
+          items[items.length - 1].focus();
+        }
+      });
       document.addEventListener(
         "keydown",
         (event) => {
@@ -5562,15 +5440,15 @@ Content-Type: ${safeType}\r
       document.addEventListener(
         "pointerdown",
         (event) => {
-          if (!this.menuOpen) return;
+          if (!this.menuOpen && !this.settingsOpen) return;
           if (event.composedPath().includes(this.host)) return;
-          this.closeMenu();
+          if (this.menuOpen) this.closeMenu();
+          if (this.settingsOpen) this.closeSettings();
         },
         true
       );
       this.shadow.append(
         style,
-        this.button,
         this.menu,
         this.panel.root,
         this.notice,
@@ -5673,6 +5551,7 @@ Content-Type: ${safeType}\r
       );
       this.appendQuickActions(body, menuActions, true);
       this.menu.append(header, note, body);
+      this.menu.querySelector(".ks-menu-item")?.focus();
     }
     actionMenuItem(label, onClick) {
       const item = document.createElement("button");
@@ -5730,6 +5609,7 @@ Content-Type: ${safeType}\r
         );
       }
       this.appendQuickActions(this.menu, menuActions, false);
+      this.menu.querySelector(".ks-menu-item")?.focus();
     }
     renderMenuLists(lists, menuActions) {
       this.menu.textContent = "";
@@ -5779,6 +5659,7 @@ Content-Type: ${safeType}\r
       });
       this.appendQuickActions(body, menuActions, false);
       this.menu.append(header, body, localSwitch, foot);
+      this.menu.querySelector(".ks-menu-item")?.focus();
     }
     menuItem(label, checked, list) {
       const item = document.createElement("button");
@@ -5843,9 +5724,11 @@ Content-Type: ${safeType}\r
         className: "ks-gallery-subfolders"
       });
       const folderPreview = el("div", { className: "ks-preview" });
+      const localSummary = el("summary", null, "Folder & filename templates");
       const localSection = el(
-        "div",
-        { className: "ks-section ks-local-section hidden" },
+        "details",
+        { className: "ks-advanced ks-local-section", open: true },
+        localSummary,
         el(
           "label",
           { className: "ks-field" },
@@ -5886,7 +5769,7 @@ Content-Type: ${safeType}\r
           el("code", null, "{title}"),
           ", ",
           el("code", null, "{index}"),
-          ". On Firefox + Tampermonkey, set Download Mode to ",
+          ". Videos always save here even in Karakeep mode. On Firefox + Tampermonkey, set Download Mode to ",
           el("strong", null, "Browser API"),
           "."
         )
@@ -6050,6 +5933,7 @@ Content-Type: ${safeType}\r
         {
           className: "ks-panel",
           role: "dialog",
+          "aria-modal": "true",
           "aria-label": "Image saver settings"
         },
         el(
@@ -6068,8 +5952,8 @@ Content-Type: ${safeType}\r
           ),
           modeSelect
         ),
-        localSection,
         karakeepSection,
+        localSection,
         backupSection,
         el("div", { className: "ks-actions" }, submit),
         status
@@ -6097,8 +5981,9 @@ Content-Type: ${safeType}\r
       };
       const syncModeView = () => {
         const local = modeSelect.value === "local";
-        localSection.classList.toggle("hidden", !local);
         karakeepSection.classList.toggle("hidden", local);
+        localSection.open = local;
+        localSummary.textContent = local ? "Folder & filename templates" : "Video & local naming templates (optional)";
         submit.textContent = local ? "Save folder settings" : "Save & test";
         syncFolderPreview();
       };
@@ -6141,6 +6026,10 @@ Content-Type: ${safeType}\r
       importFileInput.addEventListener("change", () => {
         const file = importFileInput.files?.[0];
         if (!file) return;
+        if (file.size > MAX_BACKUP_FILE_BYTES) {
+          this.setStatus("Backup file is too large (max 2 MB).", "error");
+          return;
+        }
         void file.text().then((text) => {
           const parsed = JSON.parse(text);
           if (!parsed || typeof parsed !== "object") {
@@ -6221,38 +6110,6 @@ Content-Type: ${safeType}\r
         document.documentElement.append(this.host);
       }
     }
-    showButton(rect, state, message) {
-      this.mount();
-      this.setState(state, message);
-      this.positionButton(rect);
-      this.button.classList.add("visible");
-      this.button.removeAttribute("aria-hidden");
-      this.button.tabIndex = 0;
-    }
-    hideButton() {
-      this.button.classList.remove("visible");
-      this.button.setAttribute("aria-hidden", "true");
-      this.button.tabIndex = -1;
-    }
-    setButtonVisible(visible) {
-      if (visible) {
-        this.button.classList.add("visible");
-        this.button.removeAttribute("aria-hidden");
-        this.button.tabIndex = 0;
-      } else {
-        this.hideButton();
-      }
-    }
-    setState(state, message) {
-      this.button.dataset.state = state;
-      this.button.replaceChildren(createIcon(state));
-      const label = message || TITLES[state];
-      this.button.title = label;
-      this.button.setAttribute("aria-label", label);
-      if (state === "saved" || state === "error") {
-        this.announce(label);
-      }
-    }
     announce(message) {
       this.mount();
       this.liveRegion.textContent = message;
@@ -6275,8 +6132,10 @@ Content-Type: ${safeType}\r
         window.clearTimeout(this.closeTimer);
         this.closeTimer = void 0;
       }
+      if (!this.settingsOpen) {
+        this.previouslyFocused = document.activeElement;
+      }
       this.mount();
-      this.hideButton();
       this.closeMenu();
       this.settingsOpen = true;
       const config2 = getConfig();
@@ -6341,6 +6200,14 @@ Content-Type: ${safeType}\r
       this.panel.keyInput.value = "";
       this.panel.headersInput.value = "";
       this.panel.root.classList.remove("visible");
+      const restore = this.previouslyFocused;
+      this.previouslyFocused = null;
+      try {
+        if (restore && typeof restore.focus === "function") {
+          restore.focus();
+        }
+      } catch {
+      }
     }
     scheduleCloseSettings(delayMs) {
       if (this.closeTimer !== void 0) {
@@ -6441,6 +6308,9 @@ Content-Type: ${safeType}\r
         }
         setDestination(this.handlers.pluginId, {
           mode: "karakeep",
+          folder: folderInput.value,
+          filenameTemplate: filenameTemplateInput.value,
+          gallerySubfolders: gallerySubfoldersCheckbox.checked,
           karakeepListMode: karakeepListModeSelect.value,
           autoTag: autoTagCheckbox.checked,
           syncNativeSave: syncNativeCheckbox.checked
@@ -6453,20 +6323,6 @@ Content-Type: ${safeType}\r
       } finally {
         submit.disabled = false;
       }
-    }
-    positionButton(rect) {
-      const maxLeft = window.innerWidth - BUTTON_SIZE - GAP;
-      const maxTop = window.innerHeight - BUTTON_SIZE - GAP;
-      const left = Math.max(
-        GAP,
-        Math.min(rect.right - BUTTON_SIZE - GAP, maxLeft)
-      );
-      const top = Math.max(
-        GAP,
-        Math.min(rect.bottom - BUTTON_SIZE - GAP, maxTop)
-      );
-      this.button.style.left = `${left}px`;
-      this.button.style.top = `${top}px`;
     }
   };
 
@@ -6618,6 +6474,7 @@ Content-Type: ${safeType}\r
     });
     shadow.append(style, button);
     let state = "idle";
+    let lastLabel = TITLES.idle;
     return {
       host,
       getState: () => state,
@@ -6627,12 +6484,18 @@ Content-Type: ${safeType}\r
         }
       },
       setState(nextState, message) {
-        state = nextState;
-        button.dataset.state = nextState;
-        button.replaceChildren(createIcon(nextState));
         const label = message || TITLES[nextState];
-        button.title = label;
-        button.setAttribute("aria-label", label);
+        if (nextState === state && label === lastLabel) return;
+        if (nextState !== state) {
+          state = nextState;
+          button.dataset.state = nextState;
+          button.replaceChildren(createIcon(nextState));
+        }
+        if (label !== lastLabel) {
+          lastLabel = label;
+          button.title = label;
+          button.setAttribute("aria-label", label);
+        }
       }
     };
   }
@@ -6750,8 +6613,7 @@ Content-Type: ${safeType}\r
         this.scan();
       }, SCAN_DEBOUNCE_MS);
     }
-    getTargetItems(target) {
-      const options = this.getOptions();
+    getTargetItems(target, options = this.getOptions()) {
       if (typeof target.getMediaItems === "function") {
         return target.getMediaItems(options);
       }
@@ -6767,6 +6629,7 @@ Content-Type: ${safeType}\r
     scan() {
       this.pruneDisconnected();
       const options = this.getOptions();
+      const savedSnapshot = getSavedSnapshot();
       const targets = this.plugin.findInlineTargets(document, options);
       const activeContainers = /* @__PURE__ */ new Set();
       for (const target of targets) {
@@ -6776,7 +6639,7 @@ Content-Type: ${safeType}\r
           if (existing && existing.control.host.isConnected) {
             existing.target = target;
             if (target.color) existing.control.setColor(target.color);
-            this.syncEntry(existing);
+            this.syncEntry(existing, options, savedSnapshot);
             continue;
           }
           const entry = { target, control: null, busy: false };
@@ -6790,7 +6653,7 @@ Content-Type: ${safeType}\r
           target.container.append(control.host);
           this.mountedByContainer.set(target.container, entry);
           this.entries.add(entry);
-          this.syncEntry(entry);
+          this.syncEntry(entry, options, savedSnapshot);
         } catch (error) {
           console.warn("[karakeep] failed to mount inline button", error);
         }
@@ -6804,17 +6667,17 @@ Content-Type: ${safeType}\r
         }
       }
     }
-    syncEntry(entry) {
+    syncEntry(entry, options = this.getOptions(), savedSnapshot) {
       if (entry.busy) return;
       const state = entry.control.getState();
       if (state === "error") return;
-      const options = this.getOptions();
-      const items = this.getTargetItems(entry.target);
+      const items = this.getTargetItems(entry.target, options);
       const allVideos = items.length > 0 && items.every((item) => item.type === "video");
       const goesLocal = options.mode === "local" || allVideos;
       const destLabel = goesLocal ? options.localFolder ? `Downloads/${options.localFolder}` : "Downloads" : "Karakeep";
       const menuHint = options.mode === "local" ? "right-click for options" : "right-click for list";
-      if (areTargetItemsSaved(items, options.mode || "karakeep")) {
+      const checkSaved = savedSnapshot ? (key, mode) => isSavedInSnapshot(savedSnapshot, key, mode) : isSavedForMode;
+      if (areTargetItemsSaved(items, options.mode || "karakeep", checkSaved)) {
         const count = items.length;
         const label = count > 1 ? `All ${count} items already saved (${menuHint})` : `Already saved (${menuHint})`;
         entry.control.setState("saved", label);
@@ -6828,11 +6691,13 @@ Content-Type: ${safeType}\r
     }
     syncAll({ resetErrors = false } = {}) {
       this.pruneDisconnected();
+      const options = this.getOptions();
+      const savedSnapshot = getSavedSnapshot();
       for (const entry of this.entries) {
         if (resetErrors && entry.control.getState() === "error") {
           entry.control.setState("idle");
         }
-        this.syncEntry(entry);
+        this.syncEntry(entry, options, savedSnapshot);
       }
     }
     pruneDisconnected() {
@@ -6953,32 +6818,43 @@ Content-Type: ${safeType}\r
     return { ok: false, code: "other" };
   }
 
-  // src/core/index.js
-  var SAVED_FLASH_MS = 1600;
-  function start() {
-    const plugin = getPluginForHost(location.hostname);
-    if (!plugin) return;
-    if (!hasGmStorage()) {
-      console.warn(
-        "[karakeep] GM_setValue is unavailable, so the API key cannot be stored. Enable the userscript manager's storage grant."
-      );
-    }
-    if (!hasGmRequest()) {
-      console.warn(
-        "[karakeep] GM_xmlhttpRequest is unavailable, so requests cannot be sent. Enable the userscript manager's request grant."
-      );
-    }
-    const isInlineMode = typeof plugin.findInlineTargets === "function";
-    let current = null;
+  // src/core/save-controller.js
+  function folderOfPath(path) {
+    if (typeof path !== "string" || !path) return "";
+    const slash = path.lastIndexOf("/");
+    return slash > 0 ? path.slice(0, slash) : "";
+  }
+  function formatDownloadsDest(folder) {
+    return folder ? `Downloads/${folder}` : "Downloads";
+  }
+  function createSaveController({
+    plugin,
+    overlay,
+    getInlineManager = () => null,
+    openWindow = (...args) => typeof window !== "undefined" ? window.open(...args) : null,
+    deps = {}
+  }) {
+    const d = {
+      getConfig,
+      getDefaultList,
+      isExplicitInbox,
+      setDefaultList,
+      getDestination,
+      hasGmDownload,
+      performLocalSave,
+      apiRequest,
+      hasGmRequest,
+      addBookmarkToList,
+      clearListsCache,
+      findOrCreateListByName,
+      performSave,
+      getKarakeepBookmarkId,
+      isSavedForMode,
+      hasGmStorage,
+      ...deps
+    };
     let activeInlineEntry = null;
-    let inlineManager = null;
-    let hoverFrame = 0;
-    let flashTimer;
-    let lastPointer = null;
-    let buttonHovered = false;
-    let busy = false;
     let needsAuth = false;
-    let pendingList;
     let batchCancel = null;
     let queue = Promise.resolve();
     function enqueue(task) {
@@ -6986,6 +6862,12 @@ Content-Type: ${safeType}\r
       queue = run.catch(() => {
       });
       return run;
+    }
+    function setNeedsAuth(value) {
+      needsAuth = Boolean(value);
+    }
+    function setActiveInlineEntry(entry) {
+      activeInlineEntry = entry;
     }
     function filterAllowedMediaUrls(urls) {
       const seen = /* @__PURE__ */ new Set();
@@ -7014,7 +6896,7 @@ Content-Type: ${safeType}\r
       }
       let response;
       try {
-        response = await apiRequest({ method: "GET", url, headers });
+        response = await d.apiRequest({ method: "GET", url, headers });
       } catch (error) {
         if (error instanceof SaveError && error.code === "grant_missing") {
           throw error;
@@ -7044,67 +6926,15 @@ Content-Type: ${safeType}\r
         );
       }
     }
-    const overlay = new Overlay({
-      pluginId: plugin.id,
-      pluginLabel: plugin.label,
-      defaultListName: plugin.defaultListName,
-      defaultListIcon: plugin.defaultListIcon,
-      nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
-      onActivate: () => void activate(),
-      onHoverStart: () => {
-        buttonHovered = true;
-      },
-      onHoverEnd: () => {
-        buttonHovered = false;
-        if (lastPointer) {
-          scheduleHoverSync();
-        } else {
-          hideNow();
-        }
-      },
-      onMenuOpen: () => {
-        cancelFlash();
-      },
-      onSettingsChanged: () => {
-        needsAuth = false;
-        clearListsCache();
-        if (isInlineMode) {
-          inlineManager?.scan();
-          inlineManager?.syncAll({ resetErrors: true });
-        }
-      },
-      onSelectList: (list) => void (isInlineMode ? selectInlineList(list) : selectList(list))
-    });
-    if (typeof GM_registerMenuCommand === "function") {
-      GM_registerMenuCommand("Karakeep: settings", () => {
-        overlay.openSettings();
-      });
-      if (isInlineMode) {
-        GM_registerMenuCommand(
-          "Karakeep: save all visible posts on page",
-          () => void saveAllVisiblePosts()
-        );
-      }
-      GM_registerMenuCommand("Karakeep: forget saved images", () => {
-        resetSaved();
-        if (isInlineMode) {
-          inlineManager?.syncAll({ resetErrors: true });
-        } else {
-          hideNow();
-        }
-        overlay.showNotice("Cleared saved-image memory.");
-        console.info("[karakeep] cleared the saved-image memory");
-      });
-    }
     function ensureReadyForItems(items) {
-      const dest = getDestination(plugin.id);
+      const dest = d.getDestination(plugin.id);
       const needsLocal = items.some(
         (item) => dest.mode === "local" || item.type === "video"
       );
       const needsKarakeep = items.some(
         (item) => dest.mode === "karakeep" && item.type !== "video"
       );
-      if (needsLocal && !hasGmDownload()) {
+      if (needsLocal && !d.hasGmDownload()) {
         overlay.openSettings(
           "Enable GM_download in your userscript manager to save locally.",
           "local"
@@ -7112,11 +6942,11 @@ Content-Type: ${safeType}\r
         return false;
       }
       if (needsKarakeep) {
-        if (!hasGmStorage() || !hasGmRequest()) {
+        if (!d.hasGmStorage() || !d.hasGmRequest()) {
           overlay.openSettings();
           return false;
         }
-        if (!getConfig()) {
+        if (!d.getConfig()) {
           overlay.openSettings(
             "Set your Karakeep server and API key \u2014 or switch destination to Local folder."
           );
@@ -7129,15 +6959,13 @@ Content-Type: ${safeType}\r
       }
       return true;
     }
-    function ensureReadyToSave() {
-      return ensureReadyForItems([{ type: "image" }]);
-    }
-    async function resolveCollectionList(collectionName) {
+    async function resolveCollectionList(collectionName, { forceRefresh = false } = {}) {
       if (!collectionName) return void 0;
       try {
         const resolved = await enqueue(
-          () => findOrCreateListByName(collectionName, {
-            icon: plugin.defaultListIcon || "\u{1F4CC}"
+          () => d.findOrCreateListByName(collectionName, {
+            icon: plugin.defaultListIcon || "\u{1F4CC}",
+            forceRefresh
           })
         );
         return resolved.list;
@@ -7149,8 +6977,30 @@ Content-Type: ${safeType}\r
         return void 0;
       }
     }
-    async function saveMediaItems(rawItems, { list, force = false, onProgress } = {}) {
-      const dest = getDestination(plugin.id);
+    async function resolveEffectiveDefaultList() {
+      const configured = d.getDefaultList(plugin.id);
+      if (configured) return configured;
+      if (d.isExplicitInbox(plugin.id) || !plugin.defaultListName) {
+        return void 0;
+      }
+      try {
+        const resolved = await enqueue(
+          () => d.findOrCreateListByName(plugin.defaultListName, {
+            icon: plugin.defaultListIcon
+          })
+        );
+        d.setDefaultList(plugin.id, resolved.list);
+        return resolved.list;
+      } catch (error) {
+        console.warn(
+          `[karakeep] couldn't auto-resolve default list "${plugin.defaultListName}"`,
+          error
+        );
+        return void 0;
+      }
+    }
+    async function saveMediaItems(rawItems, { list, resolveDefaultList, force = false, onProgress } = {}) {
+      const dest = d.getDestination(plugin.id);
       const prepared = rawItems.filter((item) => item && item.key).map((item) => ({
         ...item,
         candidates: filterAllowedMediaUrls(item.candidates)
@@ -7168,15 +7018,25 @@ Content-Type: ${safeType}\r
       })).filter((item) => {
         if (force) return true;
         const itemMode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
-        return !isSavedForMode(item.key, itemMode);
+        return !d.isSavedForMode(item.key, itemMode);
       });
       const gallerySubfolder = dest.gallerySubfolders && prepared.length > 1 ? rawTitles[0] : void 0;
+      let cachedDefaultList = list;
+      let defaultListResolved = list !== void 0;
+      const getFallbackList = async () => {
+        if (!defaultListResolved) {
+          defaultListResolved = true;
+          cachedDefaultList = typeof resolveDefaultList === "function" ? await resolveDefaultList() : void 0;
+        }
+        return cachedDefaultList;
+      };
       let savedCount = 0;
       let localCount = 0;
       let karakeepCount = 0;
       let warning;
       let lastFailure = null;
       let lastListName = list?.name;
+      let lastRenderedFolder;
       const bookmarkIds = [];
       for (let i = 0; i < unsaved.length; i += 1) {
         const item = unsaved[i];
@@ -7207,14 +7067,21 @@ Content-Type: ${safeType}\r
           continue;
         }
         const saveLocally = dest.mode === "local" || item.type === "video";
-        let targetList = list;
-        if (!saveLocally && dest.karakeepListMode === "collection" && item.meta?.collection) {
-          targetList = await resolveCollectionList(item.meta.collection) || list;
+        let targetList;
+        let usedCollection = false;
+        if (!saveLocally) {
+          if (dest.karakeepListMode === "collection" && item.meta?.collection) {
+            targetList = await resolveCollectionList(item.meta.collection);
+            usedCollection = Boolean(targetList);
+          }
+          if (!targetList) {
+            targetList = await getFallbackList();
+          }
         }
         if (targetList?.name) lastListName = targetList.name;
         const tags = !saveLocally && dest.autoTag ? buildAutoTags({ site: plugin.id, ...item.meta }) : void 0;
         const result = await enqueue(
-          () => saveLocally ? performLocalSave({
+          () => saveLocally ? d.performLocalSave({
             candidates,
             imageKey: item.key,
             title: item.title,
@@ -7224,7 +7091,7 @@ Content-Type: ${safeType}\r
             meta: { site: plugin.id, ...item.meta },
             index: prepared.length > 1 ? item.batchIndex : void 0,
             mediaType: item.type
-          }) : performSave({
+          }) : d.performSave({
             candidates,
             imageKey: item.key,
             title: item.title,
@@ -7235,14 +7102,40 @@ Content-Type: ${safeType}\r
         );
         if (result.ok) {
           savedCount += 1;
-          if (saveLocally) localCount += 1;
-          else karakeepCount += 1;
-          if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
-          if (result.listNotFound && targetList?.id === list?.id) {
-            setDefaultList(plugin.id, null, { clear: true });
+          if (saveLocally) {
+            localCount += 1;
+            if (typeof result.path === "string") {
+              lastRenderedFolder = folderOfPath(result.path);
+            }
+          } else {
+            karakeepCount += 1;
           }
-          if (result.warning && !warning) {
-            warning = result.warning;
+          if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
+          let itemWarning = result.warning;
+          if (result.listNotFound) {
+            if (usedCollection && result.bookmarkId && item.meta?.collection) {
+              d.clearListsCache();
+              const refreshed = await resolveCollectionList(
+                item.meta.collection,
+                { forceRefresh: true }
+              );
+              if (refreshed?.id) {
+                try {
+                  await enqueue(
+                    () => d.addBookmarkToList(refreshed.id, result.bookmarkId)
+                  );
+                  lastListName = refreshed.name || lastListName;
+                  itemWarning = void 0;
+                } catch (retryError) {
+                  itemWarning = describeListError(retryError);
+                }
+              }
+            } else if (targetList?.id === cachedDefaultList?.id) {
+              d.setDefaultList(plugin.id, null, { clear: true });
+            }
+          }
+          if (itemWarning && !warning) {
+            warning = itemWarning;
           }
           continue;
         }
@@ -7255,6 +7148,7 @@ Content-Type: ${safeType}\r
         ok: !lastFailure,
         mode: dest.mode,
         folder: dest.folder,
+        renderedFolder: lastRenderedFolder !== void 0 ? lastRenderedFolder : dest.folder,
         listName: lastListName,
         savedCount,
         localCount,
@@ -7282,68 +7176,68 @@ Content-Type: ${safeType}\r
         };
       });
     }
-    async function resolveEffectiveDefaultList() {
-      const configured = getDefaultList(plugin.id);
-      if (configured) return configured;
-      if (isExplicitInbox(plugin.id) || !plugin.defaultListName) {
-        return void 0;
-      }
-      try {
-        const resolved = await enqueue(
-          () => findOrCreateListByName(plugin.defaultListName, {
-            icon: plugin.defaultListIcon
-          })
-        );
-        setDefaultList(plugin.id, resolved.list);
-        return resolved.list;
-      } catch (error) {
-        console.warn(
-          `[karakeep] couldn't auto-resolve default list "${plugin.defaultListName}"`,
-          error
-        );
-        return void 0;
-      }
-    }
     async function openEntryOriginal(entry) {
       const items = getEntryMediaItems(entry);
       const first = items[0];
       if (!first) return;
       let candidates = filterAllowedMediaUrls(first.candidates);
-      if (candidates.length === 0 && typeof first.resolveCandidates === "function") {
+      if (candidates[0]) {
+        openWindow(candidates[0], "_blank", "noopener,noreferrer");
+        return;
+      }
+      if (typeof first.resolveCandidates !== "function") {
+        overlay.showNotice("Couldn't find a full-resolution media URL.");
+        return;
+      }
+      const popup = openWindow("", "_blank");
+      if (popup) {
         try {
-          candidates = filterAllowedMediaUrls(
-            await first.resolveCandidates(fetchPluginMetadataJson)
-          );
-        } catch (error) {
-          console.warn("[karakeep] couldn't resolve media URL", error);
+          popup.opener = null;
+        } catch {
         }
       }
+      try {
+        candidates = filterAllowedMediaUrls(
+          await first.resolveCandidates(fetchPluginMetadataJson)
+        );
+      } catch (error) {
+        console.warn("[karakeep] couldn't resolve media URL", error);
+      }
       if (candidates[0]) {
-        window.open(candidates[0], "_blank", "noopener,noreferrer");
+        if (popup && !popup.closed) {
+          popup.location.replace(candidates[0]);
+        } else {
+          openWindow(candidates[0], "_blank", "noopener,noreferrer");
+        }
       } else {
+        if (popup && !popup.closed) {
+          popup.close();
+        }
         overlay.showNotice("Couldn't find a full-resolution media URL.");
       }
     }
     async function activateInline(entry, { force = false, allSlides = false } = {}) {
-      if (entry.busy) return;
+      if (entry.busy) return { ok: false, code: "busy", savedCount: 0 };
       const items = getEntryMediaItems(entry, { allSlides });
-      if (items.length === 0) return;
-      const dest = getDestination(plugin.id);
+      if (items.length === 0) {
+        return { ok: true, skipped: true, savedCount: 0 };
+      }
+      const dest = d.getDestination(plugin.id);
       const unsavedItems = force ? items : items.filter((item) => {
         const itemMode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
-        return !isSavedForMode(item.key, itemMode);
+        return !d.isSavedForMode(item.key, itemMode);
       });
       if (unsavedItems.length === 0) {
-        inlineManager?.syncAll();
-        return;
+        getInlineManager()?.syncAll();
+        return { ok: true, skipped: true, savedCount: 0 };
       }
-      if (!ensureReadyForItems(unsavedItems)) return;
-      const needsKarakeepList = dest.mode === "karakeep" && unsavedItems.some((item) => item.type !== "video");
+      if (!ensureReadyForItems(unsavedItems)) {
+        return { ok: false, code: "not_ready", savedCount: 0 };
+      }
       entry.busy = true;
       entry.control.setState("saving");
-      const defaultList = needsKarakeepList ? await resolveEffectiveDefaultList() : void 0;
       const summary = await saveMediaItems(items, {
-        list: defaultList,
+        resolveDefaultList: resolveEffectiveDefaultList,
         force,
         onProgress: (index, total) => {
           if (total > 1) {
@@ -7355,8 +7249,8 @@ Content-Type: ${safeType}\r
       if (summary.ok) {
         needsAuth = false;
         const countText = summary.total > 1 ? `Saved ${summary.total} items` : "Saved";
-        const destText = summary.folder ? `Downloads/${summary.folder}` : "Downloads";
-        const listDisplay = summary.listName || defaultList?.name;
+        const destText = formatDownloadsDest(summary.renderedFolder);
+        const listDisplay = summary.listName;
         let label;
         if (summary.localCount > 0 && summary.karakeepCount === 0) {
           label = `${countText} to ${destText}`;
@@ -7367,8 +7261,8 @@ Content-Type: ${safeType}\r
         }
         entry.control.setState("saved", label);
         overlay.announce(label);
-        inlineManager?.syncAll();
-        return;
+        getInlineManager()?.syncAll();
+        return { ok: true, savedCount: summary.savedCount };
       }
       const failure = summary.lastFailure;
       needsAuth = failure?.code === "auth";
@@ -7378,9 +7272,15 @@ Content-Type: ${safeType}\r
       if (needsAuth) {
         overlay.openSettings("Karakeep rejected the API key. Check it below.");
       }
-      inlineManager?.syncAll();
+      getInlineManager()?.syncAll();
+      return {
+        ok: false,
+        code: failure?.code || "other",
+        savedCount: summary.savedCount
+      };
     }
     async function saveAllVisiblePosts() {
+      const inlineManager = getInlineManager();
       if (!inlineManager) return;
       if (batchCancel) {
         batchCancel();
@@ -7388,38 +7288,61 @@ Content-Type: ${safeType}\r
         return;
       }
       inlineManager.scan();
-      const dest = getDestination(plugin.id);
-      const pendingEntries = Array.from(inlineManager.entries).filter((entry) => {
-        if (entry.busy || !entry.control.host.isConnected) return false;
+      const dest = d.getDestination(plugin.id);
+      const pendingEntries = [];
+      const pendingItems = [];
+      for (const entry of inlineManager.entries) {
+        if (entry.busy || !entry.control.host.isConnected) continue;
         const items = getEntryMediaItems(entry);
-        return items.some((item) => {
+        const unsaved = items.filter((item) => {
           const mode = dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
-          return !isSavedForMode(item.key, mode);
+          return !d.isSavedForMode(item.key, mode);
         });
-      });
+        if (unsaved.length > 0) {
+          pendingEntries.push(entry);
+          pendingItems.push(...unsaved);
+        }
+      }
       if (pendingEntries.length === 0) {
         overlay.showNotice("All visible posts are already saved.");
         return;
       }
+      if (!ensureReadyForItems(pendingItems)) return;
       let cancelled = false;
       batchCancel = () => {
         cancelled = true;
       };
-      let done = 0;
+      let succeeded = 0;
+      let failed = 0;
+      let stoppedReason = "";
       try {
         for (let i = 0; i < pendingEntries.length; i += 1) {
           if (cancelled || needsAuth) break;
           overlay.showNotice(
             `Batch saving ${i + 1}/${pendingEntries.length} (run menu command again to stop)\u2026`
           );
-          await activateInline(pendingEntries[i]);
-          done += 1;
+          const outcome = await activateInline(pendingEntries[i]);
+          if (outcome?.ok) {
+            if (!outcome.skipped) succeeded += 1;
+          } else if (outcome) {
+            if (outcome.code !== "busy") failed += 1;
+            if (outcome.code === "rate_limited") {
+              stoppedReason = `Batch save paused: Karakeep rate limit reached (${succeeded} saved).`;
+              break;
+            }
+            if (outcome.code === "auth" || outcome.code === "grant_missing" || outcome.code === "not_ready") {
+              stoppedReason = `Batch save stopped (${succeeded} saved).`;
+              break;
+            }
+          }
         }
       } finally {
         batchCancel = null;
       }
       if (!cancelled) {
-        overlay.showNotice(`Batch save finished (${done} posts processed).`);
+        overlay.showNotice(
+          stoppedReason || `Batch save finished (${succeeded} saved${failed ? `, ${failed} failed` : ""}).`
+        );
       }
     }
     function buildInlineMenuActions(entry) {
@@ -7437,12 +7360,12 @@ Content-Type: ${safeType}\r
       const entry = activeInlineEntry;
       activeInlineEntry = null;
       if (!list) {
-        setDefaultList(plugin.id, null);
+        d.setDefaultList(plugin.id, null);
         overlay.showNotice(`New saves from ${plugin.label} go to your inbox.`);
         return;
       }
       if (list.autoDefault) {
-        setDefaultList(plugin.id, null, { clear: true });
+        d.setDefaultList(plugin.id, null, { clear: true });
         overlay.showNotice(
           `New saves from ${plugin.label} will auto-save to "${list.name}".`
         );
@@ -7451,8 +7374,8 @@ Content-Type: ${safeType}\r
         }
         return;
       }
-      setDefaultList(plugin.id, list);
-      if (!entry || !getConfig()) return;
+      d.setDefaultList(plugin.id, list);
+      if (!entry || !d.getConfig()) return;
       const allItems = getEntryMediaItems(entry);
       const items = allItems.filter((item) => item.type !== "video");
       if (items.length === 0) {
@@ -7466,7 +7389,7 @@ Content-Type: ${safeType}\r
       const alreadySaved = [];
       let hasUnsaved = false;
       for (const item of items) {
-        const bookmarkId = getKarakeepBookmarkId(item.key);
+        const bookmarkId = d.getKarakeepBookmarkId(item.key);
         if (bookmarkId) {
           alreadySaved.push(bookmarkId);
         } else {
@@ -7479,10 +7402,10 @@ Content-Type: ${safeType}\r
         let listError = null;
         for (const bookmarkId of alreadySaved) {
           try {
-            await enqueue(() => addBookmarkToList(list.id, bookmarkId));
+            await enqueue(() => d.addBookmarkToList(list.id, bookmarkId));
           } catch (error) {
             if (error instanceof SaveError && error.status === 404) {
-              setDefaultList(plugin.id, null, { clear: true });
+              d.setDefaultList(plugin.id, null, { clear: true });
             }
             listError = error;
             console.warn("[karakeep] couldn't add to the list", error);
@@ -7498,7 +7421,7 @@ Content-Type: ${safeType}\r
           const label = `Added to ${list.name}`;
           entry.control.setState("saved", label);
           overlay.announce(label);
-          inlineManager?.syncAll();
+          getInlineManager()?.syncAll();
           return;
         }
       }
@@ -7507,13 +7430,15 @@ Content-Type: ${safeType}\r
       }
     }
     async function handleNativeSave(payload) {
-      const dest = getDestination(plugin.id);
+      const dest = d.getDestination(plugin.id);
       if (dest.mode !== "karakeep" || !dest.syncNativeSave) return;
-      if (!getConfig() || !hasGmStorage() || !hasGmRequest() || needsAuth) return;
-      const listName = payload?.listName;
+      if (!d.getConfig() || !d.hasGmStorage() || !d.hasGmRequest() || needsAuth) {
+        return;
+      }
+      const rawListName = payload?.listName;
       const listIcon = payload?.icon || plugin.defaultListIcon;
       const rawImages = Array.isArray(payload?.images) ? payload.images : payload?.img ? [payload.img] : [];
-      if (!listName || rawImages.length === 0) return;
+      if (!rawListName || rawImages.length === 0) return;
       const prepared = [];
       const seenKeys = /* @__PURE__ */ new Set();
       for (const img of rawImages) {
@@ -7528,10 +7453,13 @@ Content-Type: ${safeType}\r
           imageKey,
           candidates,
           title: pickTitle(plugin.getTitleCandidates(img), plugin.label, plugin),
-          sourceUrl: plugin.getSourcePageUrl(img)
+          sourceUrl: plugin.getSourcePageUrl(img),
+          meta: plugin.getItemMeta?.(img) || { site: plugin.id }
         });
       }
       if (prepared.length === 0) return;
+      const firstCollection = prepared.find((item) => item.meta?.collection)?.meta?.collection;
+      const listName = dest.karakeepListMode === "collection" && firstCollection && rawListName === plugin.defaultListName ? firstCollection : rawListName;
       const uniqueTitles = disambiguateTitles(prepared.map((item) => item.title));
       const items = prepared.map((item, idx) => ({
         ...item,
@@ -7540,7 +7468,7 @@ Content-Type: ${safeType}\r
       await enqueue(async () => {
         let resolved;
         try {
-          resolved = await findOrCreateListByName(listName, { icon: listIcon });
+          resolved = await d.findOrCreateListByName(listName, { icon: listIcon });
         } catch (error) {
           console.warn("[karakeep] couldn't resolve matching list", error);
           if (error instanceof SaveError && error.code === "auth") {
@@ -7558,20 +7486,20 @@ Content-Type: ${safeType}\r
         let warning;
         let lastFailure = null;
         for (const item of items) {
-          const existingBookmarkId = getKarakeepBookmarkId(item.imageKey);
+          const existingBookmarkId = d.getKarakeepBookmarkId(item.imageKey);
           if (existingBookmarkId) {
             try {
-              await addBookmarkToList(resolved.list.id, existingBookmarkId);
+              await d.addBookmarkToList(resolved.list.id, existingBookmarkId);
               attachedCount += 1;
             } catch (error) {
               if (error instanceof SaveError && error.status === 404) {
-                clearListsCache();
+                d.clearListsCache();
                 try {
-                  resolved = await findOrCreateListByName(listName, {
+                  resolved = await d.findOrCreateListByName(listName, {
                     icon: listIcon,
                     forceRefresh: true
                   });
-                  await addBookmarkToList(resolved.list.id, existingBookmarkId);
+                  await d.addBookmarkToList(resolved.list.id, existingBookmarkId);
                   attachedCount += 1;
                 } catch (retryError) {
                   console.warn(
@@ -7592,9 +7520,10 @@ Content-Type: ${safeType}\r
           }
           const tags = dest.autoTag ? buildAutoTags({
             site: plugin.id,
-            collection: listName !== plugin.defaultListName ? listName : void 0
+            ...item.meta,
+            collection: item.meta?.collection || (listName !== plugin.defaultListName ? listName : void 0)
           }) : void 0;
-          const result = await performSave({
+          const result = await d.performSave({
             candidates: item.candidates,
             imageKey: item.imageKey,
             title: item.title,
@@ -7607,13 +7536,13 @@ Content-Type: ${safeType}\r
             savedCount += 1;
             let itemWarning = result.warning;
             if (result.listNotFound && result.bookmarkId) {
-              clearListsCache();
+              d.clearListsCache();
               try {
-                resolved = await findOrCreateListByName(listName, {
+                resolved = await d.findOrCreateListByName(listName, {
                   icon: listIcon,
                   forceRefresh: true
                 });
-                await addBookmarkToList(resolved.list.id, result.bookmarkId);
+                await d.addBookmarkToList(resolved.list.id, result.bookmarkId);
                 itemWarning = void 0;
               } catch (retryError) {
                 itemWarning = describeListError(retryError);
@@ -7645,7 +7574,7 @@ Content-Type: ${safeType}\r
             notice = `Added${countLabel} to Karakeep list "${resolved.list.name}"`;
           }
           overlay.showNotice(notice);
-          inlineManager?.syncAll();
+          getInlineManager()?.syncAll();
           return;
         }
         if (lastFailure) {
@@ -7657,311 +7586,96 @@ Content-Type: ${safeType}\r
         }
       });
     }
+    return {
+      filterAllowedMediaUrls,
+      fetchPluginMetadataJson,
+      ensureReadyForItems,
+      saveMediaItems,
+      getEntryMediaItems,
+      openEntryOriginal,
+      activateInline,
+      saveAllVisiblePosts,
+      buildInlineMenuActions,
+      selectInlineList,
+      handleNativeSave,
+      setNeedsAuth,
+      setActiveInlineEntry
+    };
+  }
+
+  // src/core/index.js
+  function start() {
+    const plugin = getPluginForHost(location.hostname);
+    if (!plugin || typeof plugin.findInlineTargets !== "function") return;
+    if (!hasGmStorage()) {
+      console.warn(
+        "[karakeep] GM_setValue is unavailable, so the API key cannot be stored. Enable the userscript manager's storage grant."
+      );
+    }
+    if (!hasGmRequest()) {
+      console.warn(
+        "[karakeep] GM_xmlhttpRequest is unavailable, so requests cannot be sent. Enable the userscript manager's request grant."
+      );
+    }
+    let inlineManager = null;
+    let controller = null;
+    const overlay = new Overlay({
+      pluginId: plugin.id,
+      pluginLabel: plugin.label,
+      defaultListName: plugin.defaultListName,
+      defaultListIcon: plugin.defaultListIcon,
+      nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
+      onSettingsChanged: () => {
+        controller?.setNeedsAuth(false);
+        clearListsCache();
+        inlineManager?.scan();
+        inlineManager?.syncAll({ resetErrors: true });
+      },
+      onSelectList: (list) => void controller?.selectInlineList(list)
+    });
+    controller = createSaveController({
+      plugin,
+      overlay,
+      getInlineManager: () => inlineManager
+    });
+    if (typeof GM_registerMenuCommand === "function") {
+      GM_registerMenuCommand("Karakeep: settings", () => {
+        overlay.openSettings();
+      });
+      GM_registerMenuCommand(
+        "Karakeep: save all visible posts on page",
+        () => void controller.saveAllVisiblePosts()
+      );
+      GM_registerMenuCommand("Karakeep: forget saved images", () => {
+        resetSaved();
+        inlineManager?.syncAll({ resetErrors: true });
+        overlay.showNotice("Cleared saved-image memory.");
+        console.info("[karakeep] cleared the saved-image memory");
+      });
+    }
     if (typeof plugin.observeNativeSave === "function") {
       plugin.observeNativeSave((payload) => {
-        void handleNativeSave(payload);
+        void controller.handleNativeSave(payload);
       });
     }
-    if (isInlineMode) {
-      inlineManager = new InlineManager({
-        plugin,
-        getOptions: () => {
-          const dest = getDestination(plugin.id);
-          return {
-            mode: dest.mode,
-            allowVideos: true,
-            localFolder: dest.folder
-          };
-        },
-        onActivate: (entry) => void activateInline(entry),
-        onContextMenu: (entry, x2, y) => {
-          activeInlineEntry = entry;
-          void overlay.openMenu(x2, y, buildInlineMenuActions(entry));
-        }
-      });
-      inlineManager.start();
-      console.info(`[karakeep] image saver ready (${plugin.label}, inline)`);
-      return;
-    }
-    document.addEventListener("pointermove", onPointerMove, {
-      passive: true,
-      capture: true
+    inlineManager = new InlineManager({
+      plugin,
+      getOptions: () => {
+        const dest = getDestination(plugin.id);
+        return {
+          mode: dest.mode,
+          allowVideos: true,
+          localFolder: dest.folder
+        };
+      },
+      onActivate: (entry) => void controller.activateInline(entry),
+      onContextMenu: (entry, x2, y) => {
+        controller.setActiveInlineEntry(entry);
+        void overlay.openMenu(x2, y, controller.buildInlineMenuActions(entry));
+      }
     });
-    window.addEventListener("scroll", onScrollOrResize, {
-      passive: true,
-      capture: true
-    });
-    window.addEventListener("resize", onScrollOrResize, { passive: true });
-    document.addEventListener("mouseleave", () => {
-      lastPointer = null;
-      hideNow();
-    });
-    function scheduleHoverSync() {
-      if (hoverFrame) return;
-      hoverFrame = window.requestAnimationFrame(() => {
-        hoverFrame = 0;
-        if (!lastPointer) {
-          hideNow();
-          return;
-        }
-        syncHoverAt(lastPointer.x, lastPointer.y);
-      });
-    }
-    function syncHoverAt(x2, y) {
-      if (overlay.settingsOpen || overlay.menuOpen || busy) return;
-      if (buttonHovered) {
-        if (current?.img?.isConnected) {
-          overlay.positionButton(current.img.getBoundingClientRect());
-        }
-        return;
-      }
-      const img = findImageAt(x2, y, overlay.host);
-      if (!img) {
-        hideNow();
-        return;
-      }
-      if (current?.img === img) {
-        overlay.positionButton(img.getBoundingClientRect());
-        return;
-      }
-      showFor(img);
-    }
-    function onPointerMove(event) {
-      lastPointer = { x: event.clientX, y: event.clientY };
-      if (overlay.settingsOpen || overlay.menuOpen || busy) return;
-      scheduleHoverSync();
-    }
-    function showFor(img) {
-      cancelFlash();
-      const url = img.currentSrc || img.src;
-      if (!url || !plugin.isEligibleImage(img)) {
-        hideNow();
-        return;
-      }
-      const rect = img.getBoundingClientRect();
-      if (!isLargeEnough(img, rect)) {
-        hideNow();
-        return;
-      }
-      const key = plugin.getImageKey(url);
-      const dest = getDestination(plugin.id);
-      current = { img, key };
-      if (isSavedForMode(key, dest.mode)) {
-        overlay.showButton(rect, "saved", "Already saved");
-      } else if (dest.mode === "local") {
-        const target = dest.folder ? `Downloads/${dest.folder}` : "Downloads";
-        overlay.showButton(
-          rect,
-          "idle",
-          `Save image to ${target} (right-click for options)`
-        );
-      } else {
-        overlay.showButton(rect, "idle");
-      }
-    }
-    function pointerStillOn(img) {
-      if (buttonHovered) return true;
-      if (!lastPointer) return false;
-      return findImageAt(lastPointer.x, lastPointer.y, overlay.host) === img;
-    }
-    function reconcilePointerAfterBusy(previousImg, showDelayMs) {
-      if (overlay.settingsOpen || overlay.menuOpen) return;
-      if (lastPointer && !buttonHovered) {
-        const hovered = findImageAt(lastPointer.x, lastPointer.y, overlay.host);
-        if (hovered && hovered !== previousImg) {
-          showFor(hovered);
-          return;
-        }
-        if (!hovered) {
-          scheduleFlashHide(current?.key, showDelayMs);
-          return;
-        }
-      }
-      if (showDelayMs > 0) {
-        scheduleFlashHide(current?.key, showDelayMs);
-      }
-    }
-    async function activate() {
-      if (!current) return;
-      if (!ensureReadyToSave()) return;
-      const dest = getDestination(plugin.id);
-      if (busy || isSavedForMode(current.key, dest.mode)) return;
-      const { img, key } = current;
-      const candidates = buildImageCandidates(img, plugin);
-      if (candidates.length === 0) return;
-      const title = pickTitle(
-        plugin.getTitleCandidates(img),
-        plugin.label,
-        plugin
-      );
-      const sourceUrl = plugin.getSourcePageUrl(img);
-      busy = true;
-      pendingList = void 0;
-      cancelFlash();
-      overlay.setState("saving");
-      const defaultList = dest.mode === "karakeep" ? await resolveEffectiveDefaultList() : void 0;
-      const result = await enqueue(
-        () => dest.mode === "local" ? performLocalSave({
-          candidates,
-          imageKey: key,
-          title,
-          folder: dest.folder,
-          mediaType: "image"
-        }) : performSave({
-          candidates,
-          imageKey: key,
-          title,
-          sourceUrl,
-          listId: defaultList?.id
-        })
-      );
-      let statusMessage;
-      if (result.ok && dest.mode === "karakeep") {
-        if (result.listNotFound) {
-          setDefaultList(plugin.id, null, { clear: true });
-        }
-        if (pendingList !== void 0) {
-          const chosen = pendingList;
-          pendingList = void 0;
-          if (chosen?.id && chosen.id !== defaultList?.id) {
-            try {
-              await enqueue(
-                () => addBookmarkToList(chosen.id, result.bookmarkId)
-              );
-              statusMessage = `Saved to ${chosen.name}`;
-            } catch (error) {
-              if (error instanceof SaveError && error.status === 404) {
-                setDefaultList(plugin.id, null, { clear: true });
-              }
-              console.warn(
-                "[karakeep] saved, but couldn't add to the chosen list",
-                error
-              );
-              statusMessage = describeListError(error);
-            }
-          }
-        }
-      } else {
-        pendingList = void 0;
-      }
-      busy = false;
-      if (result.ok) {
-        needsAuth = false;
-        const label = dest.mode === "local" ? `Saved to ${dest.folder ? `Downloads/${dest.folder}` : "Downloads"}` : statusMessage ?? result.warning ?? (defaultList?.name ? `Saved to ${defaultList.name}` : void 0);
-        if (current?.key === key) {
-          overlay.setState("saved", label);
-        }
-        reconcilePointerAfterBusy(img, SAVED_FLASH_MS);
-        return;
-      }
-      needsAuth = result.code === "auth";
-      if (current?.key === key) {
-        overlay.setState(
-          "error",
-          result.message || ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other
-        );
-      }
-      if (needsAuth) {
-        overlay.openSettings("Karakeep rejected the API key. Check it below.");
-        return;
-      }
-      if (!pointerStillOn(img)) {
-        reconcilePointerAfterBusy(img, SAVED_FLASH_MS);
-      }
-    }
-    function scheduleFlashHide(expectedKey, delayMs) {
-      cancelFlash();
-      flashTimer = window.setTimeout(() => {
-        flashTimer = void 0;
-        if (current?.key === expectedKey && !overlay.menuOpen && !busy) {
-          hideNow();
-        }
-      }, delayMs);
-    }
-    function cancelFlash() {
-      if (flashTimer !== void 0) {
-        window.clearTimeout(flashTimer);
-        flashTimer = void 0;
-      }
-    }
-    function onScrollOrResize() {
-      overlay.closeMenu();
-      if (busy && current?.img?.isConnected) {
-        const rect = current.img.getBoundingClientRect();
-        const inView = rect.bottom > 0 && rect.top < window.innerHeight;
-        if (inView) {
-          overlay.positionButton(rect);
-        }
-        overlay.setButtonVisible(inView);
-        return;
-      }
-      if (!lastPointer) {
-        hideNow();
-        return;
-      }
-      scheduleHoverSync();
-    }
-    function hideNow() {
-      if (busy) return;
-      cancelFlash();
-      overlay.closeMenu();
-      current = null;
-      overlay.hideButton();
-    }
-    async function selectList(list) {
-      if (!list) {
-        setDefaultList(plugin.id, null);
-        if (busy) {
-          pendingList = null;
-          return;
-        }
-        if (current) {
-          const dest = getDestination(plugin.id);
-          overlay.setState(
-            isSavedForMode(current.key, dest.mode) ? "saved" : "idle",
-            "New saves from this site go to your inbox"
-          );
-        }
-        return;
-      }
-      if (list.autoDefault) {
-        setDefaultList(plugin.id, null, { clear: true });
-        overlay.showNotice(
-          `New saves from ${plugin.label} will auto-save to "${list.name}".`
-        );
-        if (current && !busy) {
-          await activate();
-        }
-        return;
-      }
-      setDefaultList(plugin.id, list);
-      if (!getConfig() || !current) return;
-      if (busy) {
-        pendingList = list;
-        return;
-      }
-      const targetKey = current.key;
-      const bookmarkId = getKarakeepBookmarkId(targetKey);
-      if (bookmarkId) {
-        try {
-          await enqueue(() => addBookmarkToList(list.id, bookmarkId));
-          if (current?.key === targetKey) {
-            overlay.setState("saved", `Added to ${list.name}`);
-          }
-        } catch (error) {
-          if (error instanceof SaveError && error.status === 404) {
-            setDefaultList(plugin.id, null, { clear: true });
-          }
-          console.warn("[karakeep] couldn't add to the list", error);
-          if (current?.key === targetKey) {
-            overlay.setState("error", describeListError(error));
-          }
-        }
-        return;
-      }
-      await activate();
-    }
-    console.info(`[karakeep] image saver ready (${plugin.label})`);
+    inlineManager.start();
+    console.info(`[karakeep] image saver ready (${plugin.label}, inline)`);
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start, { once: true });

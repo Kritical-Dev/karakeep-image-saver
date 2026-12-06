@@ -2,6 +2,20 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.13.0 — 2026-12-05
+
+### Fixed
+- **Preserved local download history on Karakeep server/key change (`LOGIC-2`):** Rotating a Karakeep API key or switching servers now calls `resetKarakeepSaved()` instead of wiping `karakeep.saved`, clearing stale Karakeep bookmark IDs while keeping all local-folder download records (`localPath`) intact.
+- **Hardened batch saving (`LOGIC-1`):** `saveAllVisiblePosts()` now preflights grants/auth once up front (preventing repeated Settings popups when unconfigured), stops immediately on `429 rate_limited`, `auth`, or `grant_missing`, and reports accurate saved/failed/stopped counts.
+- **Video & local naming templates accessible in Karakeep mode (`UX-1`):** Local folder, filename template, and gallery-subfolder controls are now available under a collapsible **"Video & local naming templates (optional)"** section in Karakeep mode and saved alongside Karakeep settings.
+- **Collection list routing & 404 cache recovery (`LOGIC-3`, `REL-1`):** Collection mode resolves the site default list lazily (avoiding auto-creating unused default lists), refreshes `listsCache` and retries on stale collection-list `404`, and native-save sync now respects collection routing and includes `author` tags.
+- **Template naming & rendered folder toasts (`LOGIC-4`, `LOGIC-5`):** Stripped duplicate `(1/N)` suffixes when `filenameTemplate` already includes `{index}` or when `folder` uses `{title}` (while preserving disambiguation when `{index}` is omitted), showed actual rendered folder paths in saved toasts, preserved `.webm` video extensions, deduped concurrent RedGIFs 401 token refreshes, and made RedGIFs oEmbed provider detection case-insensitive.
+- **Backup import hardening (`SEC-2`) & reliability (`REL-2`, `REL-3`):** Capped backup JSON imports at 2 MB, blocked `__proto__`/`constructor`/`prototype` keys and oversized strings, avoided false success notices on empty backups, pre-opened tabs synchronously for async `"Open full-res in new tab"` video lookups to prevent popup blocking, and added a 120s video timeout + JS watchdog to `gmDownloadOnce`.
+
+### Performance & Architecture
+- **Snapshot-based inline scanning (`PERF-1`):** `InlineManager.scan()` and `syncAll()` now read `karakeep.saved` and per-site destination options once per pass (`O(1)` storage reads instead of `O(posts × items)`) and skip redundant `<svg>` icon rebuilds when button state and label are unchanged.
+- **Removed legacy hover mode & modularized core/plugins (`DES-1`, `TEST-1`):** Removed the unused fixed-position hover overlay from `index.js`, `ui.js`, and `targeting.js`, required `findInlineTargets` in `plugin-api.js` (dropping unused `onDocumentStart`), extracted injectable `src/core/save-controller.js`, extracted shared plugin helpers under `src/plugins/shared/` (`react-fiber.js`, `srcset.js`, `dedupe.js`), added accessibility polish (modal focus trap/restore, outside-click close, menu keyboard navigation), added `permissions: { contents: read }` to `.github/workflows/verify.yml`, and expanded the test suite to 122 passing tests (including `test/save-controller.test.js` and `npm run test:coverage`).
+
 ## 0.12.1 — 2026-12-05
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "karakeep-image-saver",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
@@ -14,6 +14,7 @@
     "build": "node build.mjs",
     "check": "node build.mjs --check",
     "test": "node --test test/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.js",
     "lint": "oxlint src test build.mjs",
     "format": "oxfmt src test build.mjs",
     "format:check": "oxfmt --check src test build.mjs",
