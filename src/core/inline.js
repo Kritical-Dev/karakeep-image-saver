@@ -112,10 +112,25 @@ export function createInlineButton({
 }) {
   const host = document.createElement("div");
   host.setAttribute(INLINE_ATTR, "");
+  // `position:relative;z-index:5` keeps the inline button clickable above
+  // stretched card-link overlays (such as Reddit's `<a slot="full-post-link">`).
   host.style.cssText =
-    "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;pointer-events:auto;";
+    "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;position:relative;z-index:5;pointer-events:auto;";
   if (color) {
     host.style.setProperty("--ks-inline-color", color);
+  }
+
+  for (const eventName of [
+    "pointerdown",
+    "mousedown",
+    "mouseup",
+    "click",
+    "auxclick",
+  ]) {
+    host.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
   }
 
   const shadow = host.attachShadow({ mode: "closed" });
