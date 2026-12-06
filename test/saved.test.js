@@ -7,10 +7,13 @@ import {
   exportSaved,
   getKarakeepBookmarkId,
   getSavedEntry,
+  getSavedSnapshot,
   importSaved,
   isSaved,
   isSavedForMode,
+  isSavedInSnapshot,
   markSaved,
+  resetKarakeepSaved,
   resetSaved,
 } from "../src/core/saved.js";
 
@@ -115,5 +118,37 @@ test("exportSaved and importSaved merge valid entries and ignore malformed data"
     assert.equal(isSavedForMode("a/1", "karakeep"), true);
     assert.equal(isSavedForMode("b/2", "local"), true);
     assert.equal(isSaved("bad"), false);
+
+    // Rejects empty/malformed payloads, prototype keys, and oversized fields.
+    assert.equal(importSaved({}), false);
+    assert.equal(
+      importSaved(JSON.parse('{"__proto__":{"id":"evil"},"bad":{"id":"x"}}')),
+      true,
+    );
+    assert.equal({}.id, undefined);
+    assert.equal(importSaved({ ["k".repeat(600)]: { id: "bm_big" } }), false);
+    assert.equal(importSaved({ "ok/key": { id: "x".repeat(300) } }), false);
   });
+});
+
+test("resetKarakeepSaved strips Karakeep ids while keeping localPath and snapshot helper works", () => {
+  withGmStore(
+    {
+      [SAVED_KEY]: {
+        "karakeep/only": { at: 1, id: "bm_1" },
+        "local/only": { at: 2, localPath: "x/v.mp4" },
+        "dual/item": { at: 3, id: "bm_3", localPath: "x/3.jpg" },
+        "legacy/local": { at: 4, id: "local:x/old.jpg" },
+      },
+    },
+    () => {
+      resetKarakeepSaved();
+      const snap = getSavedSnapshot();
+      assert.equal(isSavedInSnapshot(snap, "karakeep/only", "karakeep"), false);
+      assert.equal(isSavedInSnapshot(snap, "local/only", "local"), true);
+      assert.equal(isSavedInSnapshot(snap, "dual/item", "local"), true);
+      assert.equal(isSavedInSnapshot(snap, "dual/item", "karakeep"), false);
+      assert.equal(isSavedInSnapshot(snap, "legacy/local", "local"), true);
+    },
+  );
 });

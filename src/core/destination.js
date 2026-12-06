@@ -11,6 +11,8 @@ import { readStorage, writeStorage } from "./storage.js";
 
 export const DESTINATIONS_KEY = "karakeep.destinations";
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const VALID_PLUGIN_ID = /^[a-z0-9_-]{1,32}$/i;
 const UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}|\p{Cf}/gu;
 
 /**
@@ -102,11 +104,20 @@ export function exportAllDestinations() {
 export function importAllDestinations(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const current = loadAll();
+  let importedCount = 0;
   for (const [pluginId, entry] of Object.entries(raw)) {
-    if (!pluginId || typeof pluginId !== "string") continue;
+    if (
+      typeof pluginId !== "string" ||
+      !VALID_PLUGIN_ID.test(pluginId) ||
+      FORBIDDEN_KEYS.has(pluginId)
+    ) {
+      continue;
+    }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     current[pluginId] = normalizeDestination(entry, pluginId);
+    importedCount += 1;
   }
+  if (importedCount === 0) return false;
   writeStorage(DESTINATIONS_KEY, current);
   return true;
 }

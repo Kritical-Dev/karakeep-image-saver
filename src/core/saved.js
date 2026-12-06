@@ -13,11 +13,20 @@ import { readStorage, writeStorage } from "./storage.js";
 export const SAVED_KEY = "karakeep.saved";
 export const MAX_ENTRIES = 2000;
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_KEY_LENGTH = 512;
+const MAX_ID_LENGTH = 256;
+const MAX_PATH_LENGTH = 512;
+
 function load() {
   const raw = readStorage(SAVED_KEY, {});
   return raw && typeof raw === "object" && !Array.isArray(raw)
     ? { ...raw }
     : {};
+}
+
+export function getSavedSnapshot() {
+  return load();
 }
 
 function isLegacyLocalEntry(entry) {
@@ -29,16 +38,24 @@ export function isSaved(key) {
 }
 
 /**
- * Check whether an item has been saved to a specific destination (`"karakeep"`
- * or `"local"`). Backward-compatible with legacy `{ id: "local:..." }` records.
+ * Check saved status against a pre-loaded snapshot (avoids repeated
+ * `GM_getValue` reads when scanning many feed items at once).
  */
-export function isSavedForMode(key, mode = "karakeep") {
-  const entry = load()[key];
+export function isSavedInSnapshot(snapshot, key, mode = "karakeep") {
+  const entry = snapshot?.[key];
   if (!entry) return false;
   if (mode === "local") {
     return Boolean(entry.localPath || isLegacyLocalEntry(entry));
   }
   return Boolean(entry.id && !isLegacyLocalEntry(entry));
+}
+
+/**
+ * Check whether an item has been saved to a specific destination (`"karakeep"`
+ * or `"local"`). Backward-compatible with legacy `{ id: "local:..." }` records.
+ */
+export function isSavedForMode(key, mode = "karakeep") {
+  return isSavedInSnapshot(load(), key, mode);
 }
 
 export function getSavedEntry(key) {
@@ -92,6 +109,36 @@ export function resetSaved() {
   writeStorage(SAVED_KEY, {});
 }
 
+/**
+ * Drop Karakeep bookmark IDs (e.g. when switching servers or rotating API keys)
+ * while preserving independent local-folder download records.
+ */
+export function resetKarakeepSaved() {
+  const current = load();
+  const kept = {};
+  for (const [key, entry] of Object.entries(current)) {
+    if (!entry || typeof entry !== "object" || FORBIDDEN_KEYS.has(key)) {
+      continue;
+    }
+    const localPath =
+      typeof entry.localPath === "string" && entry.localPath
+        ? entry.localPath
+        : isLegacyLocalEntry(entry)
+          ? entry.id.slice("local:".length)
+          : "";
+    if (localPath) {
+      kept[key] = {
+        at:
+          typeof entry.at === "number" && Number.isFinite(entry.at)
+            ? entry.at
+            : Date.now(),
+        localPath,
+      };
+    }
+  }
+  writeStorage(SAVED_KEY, kept);
+}
+
 export function exportSaved() {
   return load();
 }
@@ -101,13 +148,31 @@ export function importSaved(entries) {
     return false;
   }
   const merged = load();
+  let importedCount = 0;
   for (const [key, entry] of Object.entries(entries)) {
-    if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+    if (
+      !key ||
+      key.length > MAX_KEY_LENGTH ||
+      FORBIDDEN_KEYS.has(key) ||
+      !entry ||
+      typeof entry !== "object" ||
+      Array.isArray(entry)
+    ) {
       continue;
     }
     const clean = {};
-    if (typeof entry.id === "string" && entry.id) clean.id = entry.id;
-    if (typeof entry.localPath === "string" && entry.localPath) {
+    if (
+      typeof entry.id === "string" &&
+      entry.id &&
+      entry.id.length <= MAX_ID_LENGTH
+    ) {
+      clean.id = entry.id;
+    }
+    if (
+      typeof entry.localPath === "string" &&
+      entry.localPath &&
+      entry.localPath.length <= MAX_PATH_LENGTH
+    ) {
       clean.localPath = entry.localPath;
     }
     if (!clean.id && !clean.localPath) continue;
@@ -115,8 +180,12 @@ export function importSaved(entries) {
       typeof entry.at === "number" && Number.isFinite(entry.at)
         ? entry.at
         : Date.now();
-    merged[key] = { ...merged[key], ...clean };
+    const existing = Object.hasOwn(merged, key) ? merged[key] : undefined;
+    merged[key] = { ...existing, ...clean };
+    importedCount += 1;
   }
+
+  if (importedCount === 0) return false;
 
   const keys = Object.keys(merged);
   if (keys.length > MAX_ENTRIES) {

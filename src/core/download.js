@@ -10,6 +10,8 @@ import { FETCH_TIMEOUT_MS, SaveError } from "./http.js";
 import { buildFileName, renderPathTemplate, slugify } from "./naming.js";
 import { markSaved } from "./saved.js";
 
+const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
+
 const FORMAT_TO_EXT = {
   jpg: ".jpg",
   jpeg: ".jpg",
@@ -17,6 +19,7 @@ const FORMAT_TO_EXT = {
   webp: ".webp",
   gif: ".gif",
   mp4: ".mp4",
+  webm: ".webm",
 };
 
 const EXT_TO_CONTENT_TYPE = {
@@ -25,6 +28,7 @@ const EXT_TO_CONTENT_TYPE = {
   ".webp": "image/webp",
   ".gif": "image/gif",
   ".mp4": "video/mp4",
+  ".webm": "video/webm",
 };
 
 export function hasGmDownload() {
@@ -32,7 +36,15 @@ export function hasGmDownload() {
 }
 
 export function inferExtensionFromUrl(rawUrl, mediaType) {
-  if (mediaType === "video") return ".mp4";
+  if (mediaType === "video") {
+    try {
+      const pathname = new URL(rawUrl).pathname.toLowerCase();
+      if (pathname.endsWith(".webm")) return ".webm";
+    } catch {
+      // Fall back to default video extension.
+    }
+    return ".mp4";
+  }
   try {
     const url = new URL(rawUrl);
     const queryFormat = (url.searchParams.get("format") || "").toLowerCase();
@@ -67,15 +79,29 @@ export function buildDownloadPath({
 }) {
   const ext = inferExtensionFromUrl(url, mediaType);
   const contentType = EXT_TO_CONTENT_TYPE[ext];
-  const templateContext = {
+  // Strip trailing "(1/3)" batch suffixes when rendering folder templates or
+  // filename templates that already specify `{index}`, preventing double
+  // indices (`title-1-3-1.png`) and split folders (`title-1-3/`, `title-2-3/`).
+  const rawTitle =
+    String(title ?? "")
+      .replace(/\s*\(\d+\/\d+\)\s*$/, "")
+      .trim() || String(title ?? "");
+  const templateHasIndex =
+    typeof filenameTemplate === "string" && /\{index\}/i.test(filenameTemplate);
+  const fileContext = {
     ...meta,
-    title,
+    title: templateHasIndex ? rawTitle : title,
+    index,
+  };
+  const folderContext = {
+    ...meta,
+    title: rawTitle,
     index,
   };
 
   let fileName;
   if (typeof filenameTemplate === "string" && filenameTemplate.trim()) {
-    const renderedStem = renderPathTemplate(filenameTemplate, templateContext, {
+    const renderedStem = renderPathTemplate(filenameTemplate, fileContext, {
       allowSlashes: false,
       maxLength: 80,
     });
@@ -94,7 +120,7 @@ export function buildDownloadPath({
 
   const renderedFolder =
     typeof folder === "string" && folder.includes("{")
-      ? renderPathTemplate(folder, templateContext, { allowSlashes: true })
+      ? renderPathTemplate(folder, folderContext, { allowSlashes: true })
       : folder;
   const parts = [];
   const safeFolder = sanitizeFolderPath(renderedFolder);
@@ -107,7 +133,7 @@ export function buildDownloadPath({
   return parts.join("/");
 }
 
-export function gmDownloadOnce({ url, name, mediaType }) {
+export function gmDownloadOnce({ url, name, mediaType, timeoutMs }) {
   if (!hasGmDownload()) {
     return Promise.reject(
       new SaveError(
@@ -117,14 +143,35 @@ export function gmDownloadOnce({ url, name, mediaType }) {
     );
   }
 
+  const effectiveTimeout =
+    typeof timeoutMs === "number" && timeoutMs > 0
+      ? timeoutMs
+      : mediaType === "video"
+        ? VIDEO_DOWNLOAD_TIMEOUT_MS
+        : FETCH_TIMEOUT_MS;
+
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let handle;
+    let watchdog;
+
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (watchdog !== undefined) {
+        clearTimeout(watchdog);
+        watchdog = undefined;
+      }
+      fn(value);
+    };
+
     try {
       const options = {
         url,
         name,
         saveAs: false,
-        timeout: FETCH_TIMEOUT_MS,
-        onload: () => resolve(),
+        timeout: effectiveTimeout,
+        onload: () => finish(resolve),
         onerror: (detail) => {
           const reason =
             typeof detail?.error === "string"
@@ -132,7 +179,8 @@ export function gmDownloadOnce({ url, name, mediaType }) {
               : typeof detail?.details === "string"
                 ? detail.details
                 : "";
-          reject(
+          finish(
+            reject,
             new SaveError(
               "network",
               reason ? `Download failed (${reason})` : "Couldn't download file",
@@ -142,16 +190,36 @@ export function gmDownloadOnce({ url, name, mediaType }) {
           );
         },
         ontimeout: () =>
-          reject(new SaveError("network", "The download timed out", "", true)),
+          finish(
+            reject,
+            new SaveError("network", "The download timed out", "", true),
+          ),
       };
       if (mediaType !== "video") {
         options.headers = {
           Accept: "image/jpeg,image/png,image/webp,image/gif",
         };
       }
-      GM_download(options);
+      // JS watchdog ensures the serialized save queue can never hang forever
+      // if a userscript manager fails to fire onload/onerror/ontimeout.
+      watchdog = setTimeout(
+        () => {
+          try {
+            handle?.abort?.();
+          } catch {
+            // Ignore abort errors on unsupported managers.
+          }
+          finish(
+            reject,
+            new SaveError("network", "The download timed out", "", true),
+          );
+        },
+        effectiveTimeout + Math.min(2000, effectiveTimeout),
+      );
+      handle = GM_download(options);
     } catch (error) {
-      reject(
+      finish(
+        reject,
         new SaveError(
           "network",
           error?.message || "Couldn't start download",

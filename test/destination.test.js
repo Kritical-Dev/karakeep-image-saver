@@ -123,5 +123,15 @@ test("setDestination stores independent folders per site and merges across tabs"
     assert.equal(importAllDestinations(exported), true);
     assert.equal(getDestination("x").folder, "x-clips");
     assert.equal(getDestination("pinterest").folder, "pins");
+
+    // Rejects empty payloads, invalid plugin IDs, and prototype keys.
+    assert.equal(importAllDestinations({}), false);
+    assert.equal(
+      importAllDestinations(
+        JSON.parse('{"__proto__":{"mode":"local"},"bad id!":{"mode":"local"}}'),
+      ),
+      false,
+    );
+    assert.equal({}.mode, undefined);
   });
 });

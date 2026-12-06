@@ -6,7 +6,7 @@
  * Karakeep list. A site without an entry saves to the inbox.
  */
 
-import { resetSaved } from "./saved.js";
+import { resetKarakeepSaved } from "./saved.js";
 import { hasGmStorage, readSecret, writeSecret } from "./storage.js";
 
 export const CONFIG_KEY = "karakeep.config";
@@ -230,7 +230,7 @@ export function saveConfig(partial) {
   config = normalized;
 
   if (contextChanged) {
-    resetSaved();
+    resetKarakeepSaved();
   }
 
   return true;

@@ -46,6 +46,10 @@ test("inferExtensionFromUrl detects query format, path extension, and video mp4"
     ".mp4",
   );
   assert.equal(
+    inferExtensionFromUrl("https://media.redgifs.com/Clip.webm", "video"),
+    ".webm",
+  );
+  assert.equal(
     inferExtensionFromUrl("https://i.pinimg.com/originals/a/b/noext", "image"),
     ".jpg",
   );
@@ -151,8 +155,8 @@ test("buildDownloadPath preserves multi-photo suffixes even on >80-char captions
   assert.ok(path1.slice("x/".length, -".jpg".length).length <= 80);
 });
 
-test("buildDownloadPath renders folder templates, filename templates, and gallery subfolders", () => {
-  const path = buildDownloadPath({
+test("buildDownloadPath renders folder templates, filename templates, and gallery subfolders without double indexing", () => {
+  const pathWithIndex = buildDownloadPath({
     folder: "reddit/{collection}",
     filenameTemplate: "{author}-{date}-{title}-{index}",
     gallerySubfolder: "Mountain Set",
@@ -169,7 +173,56 @@ test("buildDownloadPath renders folder templates, filename templates, and galler
     index: 1,
   });
   assert.equal(
-    path,
-    "reddit/EarthPorn/mountain-set/alice-2026-12-05-mountain-set-1-3-1.png",
+    pathWithIndex,
+    "reddit/EarthPorn/mountain-set/alice-2026-12-05-mountain-set-1.png",
   );
+
+  // Without `{index}` in filenameTemplate, disambiguated title keeps files distinct,
+  // while `{title}` in folder still groups all slides into one folder.
+  const noIndex1 = buildDownloadPath({
+    folder: "reddit/{title}",
+    filenameTemplate: "{author}-{title}",
+    title: "Mountain Set (1/3)",
+    url: "https://i.redd.it/a.png",
+    mediaType: "image",
+    meta: { author: "alice" },
+    index: 1,
+  });
+  const noIndex2 = buildDownloadPath({
+    folder: "reddit/{title}",
+    filenameTemplate: "{author}-{title}",
+    title: "Mountain Set (2/3)",
+    url: "https://i.redd.it/b.png",
+    mediaType: "image",
+    meta: { author: "alice" },
+    index: 2,
+  });
+  assert.equal(noIndex1, "reddit/mountain-set/alice-mountain-set-1-3.png");
+  assert.equal(noIndex2, "reddit/mountain-set/alice-mountain-set-2-3.png");
+});
+
+test("gmDownloadOnce watchdog rejects when GM_download never fires a callback", async () => {
+  const prev = globalThis.GM_download;
+  let aborted = false;
+  globalThis.GM_download = () => ({
+    abort() {
+      aborted = true;
+    },
+  });
+  try {
+    await assert.rejects(
+      () =>
+        gmDownloadOnce({
+          url: "https://video.twimg.com/ext_tw_video/1/vid.mp4",
+          name: "x/clip.mp4",
+          mediaType: "video",
+          timeoutMs: 10,
+        }),
+      (err) => err instanceof SaveError && err.code === "network",
+    );
+    assert.equal(aborted, true);
+  } finally {
+    if (prev === undefined) delete globalThis.GM_download;
+    else globalThis.GM_download = prev;
+  }
 });

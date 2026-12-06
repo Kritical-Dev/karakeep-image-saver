@@ -151,7 +151,11 @@ test("saveConfig resets lists and saved cache on server/key change and merges cr
         lists: { pinterest: { id: "l1", name: "Inspo" } },
         customHeaders: {},
       },
-      [SAVED_KEY]: { "ab/cd/1.jpg": { at: 1, id: "b1" } },
+      [SAVED_KEY]: {
+        "ab/cd/1.jpg": { at: 1, id: "b1" },
+        "x:video/99": { at: 2, localPath: "x/clip.mp4" },
+        "both/2.jpg": { at: 3, id: "b2", localPath: "pinterest/two.jpg" },
+      },
     },
     (store) => {
       // Updating customHeaders keeps lists and saved cache intact.
@@ -159,9 +163,7 @@ test("saveConfig resets lists and saved cache on server/key change and merges cr
       assert.deepEqual(getConfig().lists, {
         pinterest: { id: "l1", name: "Inspo" },
       });
-      assert.deepEqual(store.get(SAVED_KEY), {
-        "ab/cd/1.jpg": { at: 1, id: "b1" },
-      });
+      assert.equal(store.get(SAVED_KEY)["ab/cd/1.jpg"]?.id, "b1");
 
       // Another tab updates the API key in storage; saving a list shouldn't
       // revert the rotated key.
@@ -175,13 +177,17 @@ test("saveConfig resets lists and saved cache on server/key change and merges cr
       );
       assert.equal(getConfig().apiKey, "key-from-tab-2");
 
-      // Switching servers clears both old server list IDs and saved cache.
+      // Switching servers clears old server list IDs and Karakeep bookmark IDs
+      // while preserving independent local download history.
       assert.equal(
         saveConfig({ server: "https://two.example.com", apiKey: "key-2" }),
         true,
       );
       assert.deepEqual(getConfig().lists, {});
-      assert.deepEqual(store.get(SAVED_KEY), {});
+      assert.deepEqual(store.get(SAVED_KEY), {
+        "x:video/99": { at: 2, localPath: "x/clip.mp4" },
+        "both/2.jpg": { at: 3, localPath: "pinterest/two.jpg" },
+      });
     },
   );
 });
