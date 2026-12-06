@@ -4,11 +4,14 @@ import { test } from "node:test";
 import {
   CONFIG_KEY,
   getConfig,
+  getDefaultList,
+  isExplicitInbox,
   isInsecureRemoteServer,
   normalizeConfig,
   normalizeServerUrl,
   parseCustomHeadersJson,
   saveConfig,
+  setDefaultList,
 } from "../src/core/config.js";
 import { SAVED_KEY } from "../src/core/saved.js";
 
@@ -179,6 +182,38 @@ test("saveConfig resets lists and saved cache on server/key change and merges cr
       );
       assert.deepEqual(getConfig().lists, {});
       assert.deepEqual(store.get(SAVED_KEY), {});
+    },
+  );
+});
+
+test("setDefaultList distinguishes explicit inbox preference from unset default list", () => {
+  withGmStore(
+    {
+      [CONFIG_KEY]: {
+        server: "https://one.example.com",
+        apiKey: "key-1",
+        lists: {},
+        customHeaders: {},
+      },
+    },
+    () => {
+      assert.equal(getDefaultList("x"), undefined);
+      assert.equal(isExplicitInbox("x"), false);
+
+      // Explicitly choosing inbox stores `{ inbox: true }`.
+      assert.equal(setDefaultList("x", null), true);
+      assert.equal(getDefaultList("x"), undefined);
+      assert.equal(isExplicitInbox("x"), true);
+
+      // Choosing a concrete list clears the explicit inbox flag.
+      assert.equal(setDefaultList("x", { id: "list_x", name: "X" }), true);
+      assert.deepEqual(getDefaultList("x"), { id: "list_x", name: "X" });
+      assert.equal(isExplicitInbox("x"), false);
+
+      // Clearing after a 404 resets to unset (so plugin default can re-resolve).
+      assert.equal(setDefaultList("x", null, { clear: true }), true);
+      assert.equal(getDefaultList("x"), undefined);
+      assert.equal(isExplicitInbox("x"), false);
     },
   );
 });

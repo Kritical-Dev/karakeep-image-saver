@@ -2,6 +2,12 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.9.0 — 2026-12-05
+
+### Added
+- **Default Karakeep lists per site (`X` and `Pinterest`):** Saving via our inline button now automatically matches or creates a Karakeep list named **`X`** (`𝕏`) on X and **`Pinterest`** (`📌`) on Pinterest until you pick another list or explicitly choose **No list (inbox)** via right-click.
+- **X native Bookmark sync:** When X's destination is set to Karakeep, clicking X's native **Bookmark** button (`data-testid="bookmark"`) on a photo tweet or media lightbox automatically saves all photos from that tweet to Karakeep list **`X`** (ignores unbookmarking, text-only, and video-only tweets; toggleable in **Karakeep: settings**).
+
 ## 0.8.2 — 2026-12-05
 
 ### Changed

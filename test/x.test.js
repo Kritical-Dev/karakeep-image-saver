@@ -8,6 +8,7 @@ import {
 import { cleanTitle, pickTitle } from "../src/core/naming.js";
 import { buildImageCandidates } from "../src/core/targeting.js";
 import {
+  DEFAULT_X_LIST_NAME,
   cleanXTitle,
   isTwimgMediaUrl,
   normalizeTwimgMediaUrl,
@@ -238,4 +239,71 @@ test("findInlineTargets finds tweet action bar and excludes quoted-tweet photos"
     ),
     false,
   );
+});
+
+test("x.observeNativeSave syncs tweet photos to list 'X' on Bookmark click and ignores removeBookmark", () => {
+  const originalDocument = globalThis.document;
+  let clickHandler = null;
+
+  const photo1 = {
+    currentSrc: media("IMG1"),
+    closest: () => null,
+  };
+  const photo2 = {
+    currentSrc: media("IMG2"),
+    closest: () => null,
+  };
+  const article = {
+    querySelectorAll: (sel) => {
+      if (sel === "img") return [photo1, photo2];
+      return [];
+    },
+  };
+  const bookmarkBtn = {
+    nodeType: 1,
+    closest: (sel) => {
+      if (sel === '[data-testid="bookmark"]') return bookmarkBtn;
+      if (sel === 'article[data-testid="tweet"]') return article;
+      return null;
+    },
+  };
+  const removeBookmarkBtn = {
+    nodeType: 1,
+    closest: (sel) => {
+      if (sel === 'article[data-testid="tweet"]') return article;
+      return null;
+    },
+  };
+
+  globalThis.document = {
+    addEventListener(type, fn) {
+      if (type === "click") clickHandler = fn;
+    },
+    removeEventListener() {},
+  };
+
+  try {
+    const events = [];
+    const stop = x.observeNativeSave((payload) => events.push(payload));
+
+    assert.equal(x.defaultListName, DEFAULT_X_LIST_NAME);
+
+    // Clicking Bookmark syncs both tweet photos to list "X".
+    clickHandler({ button: 0, target: bookmarkBtn });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].listName, "X");
+    assert.deepEqual(events[0].images, [photo1, photo2]);
+
+    // Duplicate click within dedupe window is ignored.
+    clickHandler({ button: 0, target: bookmarkBtn });
+    assert.equal(events.length, 1);
+
+    // Clicking removeBookmark does not trigger a save.
+    clickHandler({ button: 0, target: removeBookmarkBtn });
+    assert.equal(events.length, 1);
+
+    stop();
+  } finally {
+    globalThis.document = originalDocument;
+  }
 });

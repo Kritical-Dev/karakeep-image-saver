@@ -19,6 +19,9 @@ import {
 } from "./x-video.js";
 
 const X_HOST = /(^|\.)(?:x|twitter)\.com$/i;
+export const DEFAULT_X_LIST_NAME = "X";
+const DEFAULT_X_LIST_ICON = "𝕏";
+const NATIVE_BOOKMARK_DEDUPE_MS = 3_000;
 const STATUS_PATH = /\/([A-Za-z0-9_]+)\/status\/(\d+)/;
 const PHOTO_PATH = /\/status\/(\d+)\/photo\/(\d+)/;
 
@@ -519,6 +522,10 @@ export const x = {
   label: "X",
   description:
     "Add a save button to X's tweet action bar and media viewer (photos to Karakeep or local folder; videos/GIFs always save locally).",
+  defaultListName: DEFAULT_X_LIST_NAME,
+  defaultListIcon: DEFAULT_X_LIST_ICON,
+  nativeSaveSyncLabel:
+    'Also save tweet photos to Karakeep list "X" when clicking X\'s Bookmark button',
 
   pageMatches: [
     "https://x.com/*",
@@ -638,5 +645,66 @@ export const x = {
 
   cleanTitle(raw) {
     return cleanXTitle(raw);
+  },
+
+  observeNativeSave(onNativeSave) {
+    const recentSaves = new Map();
+
+    const onClick = (event) => {
+      if (
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (!target || target.nodeType !== 1) return;
+      if (target.closest?.("[data-karakeep-inline]")) return;
+
+      // X uses `data-testid="bookmark"` only when adding a bookmark (removing
+      // uses `data-testid="removeBookmark"`), so unbookmarking is never synced.
+      const bookmarkBtn = target.closest?.('[data-testid="bookmark"]');
+      if (!bookmarkBtn) return;
+
+      const modal = bookmarkBtn.closest('div[aria-modal="true"]');
+      const article = bookmarkBtn.closest('article[data-testid="tweet"]');
+      const images = modal
+        ? collectModalImages(modal)
+        : article
+          ? collectArticleImages(article)
+          : [];
+      if (images.length === 0) return;
+
+      const dedupeKey = images
+        .map((img) => normalizeTwimgMediaUrl(img.currentSrc || img.src || ""))
+        .filter(Boolean)
+        .sort()
+        .join("|");
+      if (!dedupeKey) return;
+
+      const now = Date.now();
+      const prev = recentSaves.get(dedupeKey);
+      if (prev && now - prev < NATIVE_BOOKMARK_DEDUPE_MS) return;
+      recentSaves.set(dedupeKey, now);
+      if (recentSaves.size > 40) {
+        for (const [key, ts] of recentSaves) {
+          if (now - ts >= NATIVE_BOOKMARK_DEDUPE_MS) recentSaves.delete(key);
+        }
+      }
+
+      onNativeSave({
+        images,
+        listName: DEFAULT_X_LIST_NAME,
+        icon: DEFAULT_X_LIST_ICON,
+      });
+    };
+
+    document.addEventListener("click", onClick, true);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+    };
   },
 };

@@ -86,12 +86,17 @@ CDNs.
 
 - **Left click** the button: save the image. The button shows a spinner, then a
   green check. Hover an image that is already saved and it shows a check
-  immediately.
-- **Pinterest native Save sync:** When Pinterest's destination is set to
-  Karakeep, clicking Pinterest's own **Save** button (or picking/creating a
-  board in Pinterest's board dropdown) also saves the pin to a Karakeep list
-  with the same name (auto-creating it if needed; Pinterest's default `Profile`
-  maps to **`Pinterest`**). Toggle this anytime in **Karakeep: settings**.
+  immediately. In Karakeep mode, saves automatically go to a **`Pinterest`**
+  list on Pinterest and an **`X`** list on X (auto-created if missing) until
+  you pick another list or **No list (inbox)** via right-click.
+- **Native Save / Bookmark sync:** When a site's destination is set to Karakeep:
+  - On **Pinterest**, clicking Pinterest's own **Save** button (or
+    picking/creating a board in Pinterest's board dropdown) also saves the pin
+    to a Karakeep list with the same name (auto-creating it if needed;
+    Pinterest's default `Profile` maps to **`Pinterest`**).
+  - On **X**, clicking X's native **Bookmark** button on a photo tweet or
+    lightbox also saves the tweet's photos to Karakeep list **`X`**.
+  - Both can be toggled anytime in **Karakeep: settings**.
 - **Right click** the button: pick a list for **this site**. Each site keeps its
   own default (Pinterest → “Inspiration”, X → “Later”), and the choice is
   applied to the image under the button right away — saved now, attached after

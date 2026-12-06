@@ -8,6 +8,7 @@
 import {
   getConfig,
   getDefaultList,
+  isExplicitInbox,
   isInsecureRemoteServer,
   normalizeConfig,
   normalizeServerUrl,
@@ -620,16 +621,31 @@ export class Overlay {
   renderMenuLists(lists) {
     this.menu.textContent = "";
     const defaultList = getDefaultList(this.handlers.pluginId);
+    const explicitInbox = isExplicitInbox(this.handlers.pluginId);
+    const fallbackName =
+      !defaultList && !explicitInbox && this.handlers.defaultListName
+        ? this.handlers.defaultListName.trim().toLowerCase()
+        : "";
+    const inboxChecked =
+      explicitInbox || (!defaultList && !this.handlers.defaultListName);
 
     const header = document.createElement("div");
     header.className = "ks-menu-header";
     header.textContent = "Save to list";
 
     const body = document.createElement("div");
-    body.append(this.menuItem("No list (inbox)", !defaultList, null));
+    body.append(this.menuItem("No list (inbox)", inboxChecked, null));
     for (const list of lists) {
       const label = list.icon ? `${list.icon} ${list.name}` : list.name;
-      body.append(this.menuItem(label, defaultList?.id === list.id, list));
+      const checked = defaultList
+        ? defaultList.id === list.id
+        : Boolean(
+            fallbackName &&
+            String(list.name || "")
+              .trim()
+              .toLowerCase() === fallbackName,
+          );
+      body.append(this.menuItem(label, checked, list));
     }
     if (lists.length === 0) {
       const empty = document.createElement("div");

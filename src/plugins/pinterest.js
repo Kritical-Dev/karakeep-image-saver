@@ -449,6 +449,8 @@ export const pinterest = {
   label: "Pinterest",
   description:
     "Inject a save button beside Pinterest's pin action buttons on hover and closeup views.",
+  defaultListName: DEFAULT_PINTEREST_LIST_NAME,
+  defaultListIcon: "📌",
   nativeSaveSyncLabel:
     "Also save to a matching Karakeep list when clicking Pinterest's Save button",
 

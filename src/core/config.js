@@ -33,24 +33,34 @@ export function getConfig() {
   return config;
 }
 
-/** The list new saves from this site go into, if one is set. */
+/** The list new saves from this site go into, if one is explicitly set. */
 export function getDefaultList(pluginId) {
-  return getConfig()?.lists?.[pluginId];
+  const entry = getConfig()?.lists?.[pluginId];
+  return entry?.id ? entry : undefined;
+}
+
+/** True when the user explicitly chose "No list (inbox)" for this site. */
+export function isExplicitInbox(pluginId) {
+  return Boolean(getConfig()?.lists?.[pluginId]?.inbox);
 }
 
 /**
- * Set (or clear, with `null`) the default list for one site. Returns false when
- * the configuration isn't usable yet.
+ * Set (or clear, with `null`) the default list for one site. Passing `null`
+ * records an explicit inbox preference unless `{ clear: true }` is set (e.g.
+ * when a deleted list returns 404). Returns false when the configuration isn't
+ * usable yet.
  */
-export function setDefaultList(pluginId, list) {
+export function setDefaultList(pluginId, list, { clear = false } = {}) {
   if (!pluginId) return false;
 
   const current = getConfig();
   const lists = { ...current?.lists };
   if (list?.id) {
     lists[pluginId] = { id: list.id, name: list.name ?? "" };
-  } else {
+  } else if (clear) {
     delete lists[pluginId];
+  } else {
+    lists[pluginId] = { inbox: true };
   }
 
   return saveConfig({ lists });
@@ -176,6 +186,10 @@ function normalizeLists(raw) {
   const lists = {};
   for (const [pluginId, entry] of Object.entries(raw)) {
     if (!pluginId || !entry || typeof entry !== "object") continue;
+    if (entry.inbox === true) {
+      lists[pluginId] = { inbox: true };
+      continue;
+    }
     if (typeof entry.id !== "string" || !entry.id) continue;
     lists[pluginId] = {
       id: entry.id,

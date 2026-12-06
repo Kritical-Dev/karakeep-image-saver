@@ -5,7 +5,12 @@
  */
 
 import { getPluginForHost } from "../plugins/index.js";
-import { getConfig, getDefaultList, setDefaultList } from "./config.js";
+import {
+  getConfig,
+  getDefaultList,
+  isExplicitInbox,
+  setDefaultList,
+} from "./config.js";
 import { getDestination } from "./destination.js";
 import { hasGmDownload, performLocalSave } from "./download.js";
 import { SaveError, apiJson, hasGmRequest } from "./http.js";
@@ -90,6 +95,7 @@ function start() {
   const overlay = new Overlay({
     pluginId: plugin.id,
     pluginLabel: plugin.label,
+    defaultListName: plugin.defaultListName,
     nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
     onActivate: () => void activate(),
     onHoverStart: () => {
@@ -275,7 +281,7 @@ function start() {
         else karakeepCount += 1;
         if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
         if (result.listNotFound) {
-          setDefaultList(plugin.id, null);
+          setDefaultList(plugin.id, null, { clear: true });
         }
         if (result.warning && !warning) {
           warning = result.warning;
@@ -324,6 +330,30 @@ function start() {
     });
   }
 
+  async function resolveEffectiveDefaultList() {
+    const configured = getDefaultList(plugin.id);
+    if (configured) return configured;
+    if (isExplicitInbox(plugin.id) || !plugin.defaultListName) {
+      return undefined;
+    }
+
+    try {
+      const resolved = await enqueue(() =>
+        findOrCreateListByName(plugin.defaultListName, {
+          icon: plugin.defaultListIcon,
+        }),
+      );
+      setDefaultList(plugin.id, resolved.list);
+      return resolved.list;
+    } catch (error) {
+      console.warn(
+        `[karakeep] couldn't auto-resolve default list "${plugin.defaultListName}"`,
+        error,
+      );
+      return undefined;
+    }
+  }
+
   async function activateInline(entry) {
     if (entry.busy) return;
 
@@ -343,9 +373,14 @@ function start() {
 
     if (!ensureReadyForItems(unsavedItems)) return;
 
-    const defaultList = getDefaultList(plugin.id);
+    const needsKarakeepList =
+      dest.mode === "karakeep" &&
+      unsavedItems.some((item) => item.type !== "video");
     entry.busy = true;
     entry.control.setState("saving");
+    const defaultList = needsKarakeepList
+      ? await resolveEffectiveDefaultList()
+      : undefined;
 
     const summary = await saveMediaItems(items, {
       list: defaultList,
@@ -444,7 +479,7 @@ function start() {
           await enqueue(() => addBookmarkToList(list.id, bookmarkId));
         } catch (error) {
           if (error instanceof SaveError && error.status === 404) {
-            setDefaultList(plugin.id, null);
+            setDefaultList(plugin.id, null, { clear: true });
           }
           listError = error;
           console.warn("[karakeep] couldn't add to the list", error);
@@ -471,30 +506,51 @@ function start() {
     }
   }
 
-  async function handleNativeSave(img, listName) {
+  async function handleNativeSave(payload) {
     const dest = getDestination(plugin.id);
     if (dest.mode !== "karakeep" || !dest.syncNativeSave) return;
     if (!getConfig() || !hasGmStorage() || !hasGmRequest() || needsAuth) return;
 
-    const url = img?.currentSrc || img?.src || "";
-    if (!url || !plugin.isEligibleImage(img)) return;
-    const candidates = buildImageCandidates(img, plugin);
-    if (candidates.length === 0) return;
+    const listName = payload?.listName;
+    const listIcon = payload?.icon || plugin.defaultListIcon;
+    const rawImages = Array.isArray(payload?.images)
+      ? payload.images
+      : payload?.img
+        ? [payload.img]
+        : [];
+    if (!listName || rawImages.length === 0) return;
 
-    // Capture card metadata synchronously before Pinterest updates or unmounts
-    // the card after its own Save click completes.
-    const imageKey = plugin.getImageKey(url);
-    const title = pickTitle(
-      plugin.getTitleCandidates(img),
-      plugin.label,
-      plugin,
-    );
-    const sourceUrl = plugin.getSourcePageUrl(img);
+    // Capture card/tweet metadata synchronously before the site updates or
+    // unmounts elements after its own Save/Bookmark click completes.
+    const prepared = [];
+    const seenKeys = new Set();
+    for (const img of rawImages) {
+      const url = img?.currentSrc || img?.src || "";
+      if (!url || !plugin.isEligibleImage(img)) continue;
+      const candidates = buildImageCandidates(img, plugin);
+      if (candidates.length === 0) continue;
+      const imageKey = plugin.getImageKey(url);
+      if (!imageKey || seenKeys.has(imageKey)) continue;
+      seenKeys.add(imageKey);
+      prepared.push({
+        imageKey,
+        candidates,
+        title: pickTitle(plugin.getTitleCandidates(img), plugin.label, plugin),
+        sourceUrl: plugin.getSourcePageUrl(img),
+      });
+    }
+    if (prepared.length === 0) return;
+
+    const uniqueTitles = disambiguateTitles(prepared.map((item) => item.title));
+    const items = prepared.map((item, idx) => ({
+      ...item,
+      title: uniqueTitles[idx],
+    }));
 
     await enqueue(async () => {
       let resolved;
       try {
-        resolved = await findOrCreateListByName(listName);
+        resolved = await findOrCreateListByName(listName, { icon: listIcon });
       } catch (error) {
         console.warn("[karakeep] couldn't resolve matching list", error);
         if (error instanceof SaveError && error.code === "auth") {
@@ -510,86 +566,115 @@ function start() {
         return;
       }
 
-      const existingBookmarkId = getKarakeepBookmarkId(imageKey);
-      if (existingBookmarkId) {
-        try {
-          await addBookmarkToList(resolved.list.id, existingBookmarkId);
-        } catch (error) {
-          if (error instanceof SaveError && error.status === 404) {
+      let savedCount = 0;
+      let attachedCount = 0;
+      let warning;
+      let lastFailure = null;
+
+      for (const item of items) {
+        const existingBookmarkId = getKarakeepBookmarkId(item.imageKey);
+        if (existingBookmarkId) {
+          try {
+            await addBookmarkToList(resolved.list.id, existingBookmarkId);
+            attachedCount += 1;
+          } catch (error) {
+            if (error instanceof SaveError && error.status === 404) {
+              clearListsCache();
+              try {
+                resolved = await findOrCreateListByName(listName, {
+                  icon: listIcon,
+                  forceRefresh: true,
+                });
+                await addBookmarkToList(resolved.list.id, existingBookmarkId);
+                attachedCount += 1;
+              } catch (retryError) {
+                console.warn(
+                  "[karakeep] couldn't attach saved item to list",
+                  retryError,
+                );
+                if (!warning) warning = describeListError(retryError);
+              }
+            } else {
+              console.warn(
+                "[karakeep] couldn't attach saved item to list",
+                error,
+              );
+              if (!warning) warning = describeListError(error);
+            }
+          }
+          continue;
+        }
+
+        const result = await performSave({
+          candidates: item.candidates,
+          imageKey: item.imageKey,
+          title: item.title,
+          sourceUrl: item.sourceUrl,
+          listId: resolved.list.id,
+        });
+
+        if (result.ok) {
+          needsAuth = false;
+          savedCount += 1;
+          let itemWarning = result.warning;
+          if (result.listNotFound && result.bookmarkId) {
             clearListsCache();
             try {
               resolved = await findOrCreateListByName(listName, {
+                icon: listIcon,
                 forceRefresh: true,
               });
-              await addBookmarkToList(resolved.list.id, existingBookmarkId);
+              await addBookmarkToList(resolved.list.id, result.bookmarkId);
+              itemWarning = undefined;
             } catch (retryError) {
-              console.warn(
-                "[karakeep] couldn't attach saved pin to list",
-                retryError,
-              );
-              overlay.showNotice(describeListError(retryError));
-              return;
+              itemWarning = describeListError(retryError);
             }
-          } else {
-            console.warn("[karakeep] couldn't attach saved pin to list", error);
-            overlay.showNotice(describeListError(error));
-            return;
           }
+          if (itemWarning && !warning) warning = itemWarning;
+          continue;
         }
-        overlay.showNotice(
-          resolved.created
-            ? `Created Karakeep list "${resolved.list.name}" & added pin`
-            : `Added to Karakeep list "${resolved.list.name}"`,
-        );
+
+        lastFailure = result;
+        if (result.code === "auth") {
+          needsAuth = true;
+          break;
+        }
+        if (result.code === "rate_limited") {
+          break;
+        }
+      }
+
+      const totalDone = savedCount + attachedCount;
+      if (totalDone > 0) {
+        const countLabel = totalDone > 1 ? ` ${totalDone} images` : "";
+        let notice;
+        if (warning) {
+          notice = warning;
+        } else if (resolved.created) {
+          notice = `Created Karakeep list "${resolved.list.name}" & saved${countLabel || " image"}`;
+        } else if (savedCount > 0) {
+          notice = `Saved${countLabel} to Karakeep list "${resolved.list.name}"`;
+        } else {
+          notice = `Added${countLabel} to Karakeep list "${resolved.list.name}"`;
+        }
+        overlay.showNotice(notice);
         inlineManager?.syncAll();
         return;
       }
 
-      const result = await performSave({
-        candidates,
-        imageKey,
-        title,
-        sourceUrl,
-        listId: resolved.list.id,
-      });
-
-      if (result.ok) {
-        needsAuth = false;
-        let warning = result.warning;
-        if (result.listNotFound && result.bookmarkId) {
-          clearListsCache();
-          try {
-            resolved = await findOrCreateListByName(listName, {
-              forceRefresh: true,
-            });
-            await addBookmarkToList(resolved.list.id, result.bookmarkId);
-            warning = undefined;
-          } catch (retryError) {
-            warning = describeListError(retryError);
-          }
-        }
+      if (lastFailure) {
         overlay.showNotice(
-          warning ||
-            (resolved.created
-              ? `Created Karakeep list "${resolved.list.name}" & saved pin`
-              : `Saved to Karakeep list "${resolved.list.name}"`),
+          `Karakeep sync failed: ${lastFailure.message || ERROR_MESSAGES[lastFailure.code] || ERROR_MESSAGES.other}`,
         );
-        inlineManager?.syncAll();
-        return;
+      } else if (warning) {
+        overlay.showNotice(warning);
       }
-
-      if (result.code === "auth") {
-        needsAuth = true;
-      }
-      overlay.showNotice(
-        `Karakeep sync failed: ${result.message || ERROR_MESSAGES[result.code] || ERROR_MESSAGES.other}`,
-      );
     });
   }
 
   if (typeof plugin.observeNativeSave === "function") {
-    plugin.observeNativeSave(({ img, listName }) => {
-      void handleNativeSave(img, listName);
+    plugin.observeNativeSave((payload) => {
+      void handleNativeSave(payload);
     });
   }
 
@@ -742,12 +827,15 @@ function start() {
       plugin,
     );
     const sourceUrl = plugin.getSourcePageUrl(img);
-    const defaultList = getDefaultList(plugin.id);
 
     busy = true;
     pendingList = undefined;
     cancelFlash();
     overlay.setState("saving");
+    const defaultList =
+      dest.mode === "karakeep"
+        ? await resolveEffectiveDefaultList()
+        : undefined;
 
     const result = await enqueue(() =>
       dest.mode === "local"
@@ -771,7 +859,7 @@ function start() {
     let statusMessage;
     if (result.ok && dest.mode === "karakeep") {
       if (result.listNotFound) {
-        setDefaultList(plugin.id, null);
+        setDefaultList(plugin.id, null, { clear: true });
       }
 
       if (pendingList !== undefined) {
@@ -785,7 +873,7 @@ function start() {
             statusMessage = `Saved to ${chosen.name}`;
           } catch (error) {
             if (error instanceof SaveError && error.status === 404) {
-              setDefaultList(plugin.id, null);
+              setDefaultList(plugin.id, null, { clear: true });
             }
             console.warn(
               "[karakeep] saved, but couldn't add to the chosen list",
@@ -913,7 +1001,7 @@ function start() {
         }
       } catch (error) {
         if (error instanceof SaveError && error.status === 404) {
-          setDefaultList(plugin.id, null);
+          setDefaultList(plugin.id, null, { clear: true });
         }
         console.warn("[karakeep] couldn't add to the list", error);
         if (current?.key === targetKey) {

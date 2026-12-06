@@ -23,11 +23,12 @@
  * @property {(title: string) => string} [cleanTitle]       Strip site-specific title noise.
  * @property {string[]} [noiseTitles]                       Extra low-value titles to ignore.
  * @property {() => void} [onDocumentStart]                 Optional early hook run at document-start.
+ * @property {string} [defaultListName]                     Optional Karakeep list name auto-matched/created when no custom list is selected.
+ * @property {string} [defaultListIcon]                     Optional emoji icon used when auto-creating `defaultListName`.
  * @property {string} [nativeSaveSyncLabel]                 Optional Settings toggle label when `observeNativeSave` is implemented.
- * @property {(onNativeSave: (payload: { img: HTMLImageElement, listName: string }) => void) => () => void} [observeNativeSave]
+ * @property {(onNativeSave: (payload: { img?: HTMLImageElement, images?: HTMLImageElement[], listName: string, icon?: string }) => void) => () => void} [observeNativeSave]
  *   Optional listener that reports when the user clicks the site's native Save
- *   button (e.g. Pinterest Save to a board) so the core can mirror it into a
- *   matching Karakeep list.
+ *   or Bookmark button so the core can mirror it into a matching Karakeep list.
  * @property {(root: Document | Element, options?: { allowVideos?: boolean }) => InlineTarget[]} [findInlineTargets]
  *   Optional inline mode (e.g. X's tweet action bar). When defined, the core
  *   injects a Save button into each target container instead of using a hover
