@@ -6,6 +6,7 @@
 import { SaveError } from "./http.js";
 import {
   addBookmarkToList,
+  attachTagsToBookmark,
   createBookmark,
   downloadImage,
   uploadAsset,
@@ -44,7 +45,7 @@ export function describeListError(error) {
  * Once the bookmark exists this must not throw for a list problem: the caller
  * would otherwise retry with a different copy and create a duplicate.
  */
-async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
+async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId, tags }) {
   const image = await downloadImage(imageUrl);
   const fileName = buildFileName(title, image.contentType);
   const { assetId } = await uploadAsset(
@@ -60,20 +61,32 @@ async function saveOne(imageUrl, { imageKey, title, sourceUrl, listId }) {
   });
   markSaved(imageKey, bookmark.id);
 
+  let listNotFound = false;
+  let warning;
+
   if (listId) {
     try {
       await addBookmarkToList(listId, bookmark.id);
     } catch (error) {
       console.warn("[karakeep] saved, but couldn't add to the list", error);
-      return {
-        bookmarkId: bookmark.id,
-        listNotFound: error instanceof SaveError && error.status === 404,
-        warning: describeListError(error),
-      };
+      listNotFound = error instanceof SaveError && error.status === 404;
+      warning = describeListError(error);
     }
   }
 
-  return { bookmarkId: bookmark.id };
+  if (Array.isArray(tags) && tags.length > 0) {
+    try {
+      await attachTagsToBookmark(bookmark.id, tags);
+    } catch (error) {
+      console.warn("[karakeep] saved, but couldn't attach tags", error);
+    }
+  }
+
+  return {
+    bookmarkId: bookmark.id,
+    ...(listNotFound ? { listNotFound } : {}),
+    ...(warning ? { warning } : {}),
+  };
 }
 
 /**
@@ -89,6 +102,7 @@ export async function performSave({
   title,
   sourceUrl,
   listId,
+  tags,
   saveImage = saveOne,
 }) {
   let lastError = null;
@@ -100,6 +114,7 @@ export async function performSave({
         title,
         sourceUrl,
         listId,
+        tags,
       });
       return { ok: true, ...result };
     } catch (error) {

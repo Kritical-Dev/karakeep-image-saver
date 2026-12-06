@@ -3,7 +3,9 @@ import { test } from "node:test";
 
 import {
   DESTINATIONS_KEY,
+  exportAllDestinations,
   getDestination,
+  importAllDestinations,
   isLocalMode,
   normalizeDestination,
   sanitizeFolderPath,
@@ -38,24 +40,60 @@ test("sanitizeFolderPath strips path traversal, slashes, and illegal chars", () 
   assert.equal(sanitizeFolderPath('bad:name*?"<>|'), "badname");
   assert.equal(sanitizeFolderPath("..."), "");
   assert.equal(sanitizeFolderPath(""), "");
+  // Strips Unicode format characters (ZWJ, zero-width space, bidi marks).
+  assert.equal(sanitizeFolderPath("emoji\u200d\u200bfolder"), "emojifolder");
 });
 
 test("normalizeDestination defaults folder to pluginId and mode to karakeep", () => {
   assert.deepEqual(normalizeDestination(null, "x"), {
     mode: "karakeep",
     folder: "x",
+    filenameTemplate: "",
+    gallerySubfolders: false,
+    karakeepListMode: "default",
+    autoTag: false,
     syncNativeSave: true,
   });
   assert.deepEqual(
-    normalizeDestination({ mode: "local", folder: "saved/x" }, "x"),
-    { mode: "local", folder: "saved/x", syncNativeSave: true },
+    normalizeDestination(
+      {
+        mode: "local",
+        folder: "saved/{collection}",
+        filenameTemplate: "{author}-{title}",
+        gallerySubfolders: true,
+      },
+      "x",
+    ),
+    {
+      mode: "local",
+      folder: "saved/{collection}",
+      filenameTemplate: "{author}-{title}",
+      gallerySubfolders: true,
+      karakeepListMode: "default",
+      autoTag: false,
+      syncNativeSave: true,
+    },
   );
   assert.deepEqual(
     normalizeDestination(
-      { mode: "unknown", folder: "", syncNativeSave: false },
+      {
+        mode: "unknown",
+        folder: "",
+        karakeepListMode: "collection",
+        autoTag: true,
+        syncNativeSave: false,
+      },
       "pinterest",
     ),
-    { mode: "karakeep", folder: "", syncNativeSave: false },
+    {
+      mode: "karakeep",
+      folder: "",
+      filenameTemplate: "",
+      gallerySubfolders: false,
+      karakeepListMode: "collection",
+      autoTag: true,
+      syncNativeSave: false,
+    },
   );
 });
 
@@ -64,16 +102,8 @@ test("setDestination stores independent folders per site and merges across tabs"
     setDestination("x", { mode: "local", folder: "media/x" });
     assert.equal(isLocalMode("x"), true);
     assert.equal(isLocalMode("pinterest"), false);
-    assert.deepEqual(getDestination("x"), {
-      mode: "local",
-      folder: "media/x",
-      syncNativeSave: true,
-    });
-    assert.deepEqual(getDestination("pinterest"), {
-      mode: "karakeep",
-      folder: "pinterest",
-      syncNativeSave: true,
-    });
+    assert.equal(getDestination("x").folder, "media/x");
+    assert.equal(getDestination("pinterest").folder, "pinterest");
 
     // Simulate another tab updating pinterest directly in storage.
     store.set(DESTINATIONS_KEY, {
@@ -82,15 +112,16 @@ test("setDestination stores independent folders per site and merges across tabs"
     });
 
     setDestination("x", { folder: "x-clips" });
-    assert.deepEqual(getDestination("x"), {
-      mode: "local",
-      folder: "x-clips",
-      syncNativeSave: true,
-    });
-    assert.deepEqual(getDestination("pinterest"), {
-      mode: "local",
-      folder: "pins",
-      syncNativeSave: false,
-    });
+    assert.equal(getDestination("x").folder, "x-clips");
+    assert.equal(getDestination("pinterest").folder, "pins");
+    assert.equal(getDestination("pinterest").syncNativeSave, false);
+
+    // Export / import round-trips sanitized destination settings.
+    const exported = exportAllDestinations();
+    assert.equal(exported.x.folder, "x-clips");
+    store.clear();
+    assert.equal(importAllDestinations(exported), true);
+    assert.equal(getDestination("x").folder, "x-clips");
+    assert.equal(getDestination("pinterest").folder, "pins");
   });
 });

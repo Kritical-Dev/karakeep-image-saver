@@ -11,7 +11,7 @@ import { readStorage, writeStorage } from "./storage.js";
 
 export const DESTINATIONS_KEY = "karakeep.destinations";
 
-const UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}/gu;
+const UNSAFE_SEGMENT_CHARS = /[<>:"|?*]|\p{Cc}|\p{Cf}/gu;
 
 /**
  * Sanitize a relative subfolder path for `GM_download`. Strips traversal
@@ -35,18 +35,44 @@ export function sanitizeFolderPath(raw) {
     .join("/");
 }
 
+const UNSAFE_TEMPLATE_CHARS = /[<>:"|?*\\/]|\p{Cc}|\p{Cf}/gu;
+
+export function sanitizeFilenameTemplate(raw) {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(UNSAFE_TEMPLATE_CHARS, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
 export function normalizeDestination(raw, pluginId) {
   const defaultFolder = sanitizeFolderPath(pluginId || "");
+  const defaults = {
+    mode: "karakeep",
+    folder: defaultFolder,
+    filenameTemplate: "",
+    gallerySubfolders: false,
+    karakeepListMode: "default",
+    autoTag: false,
+    syncNativeSave: true,
+  };
   if (!raw || typeof raw !== "object") {
-    return { mode: "karakeep", folder: defaultFolder, syncNativeSave: true };
+    return defaults;
   }
-  const mode = raw.mode === "local" ? "local" : "karakeep";
-  const folder =
-    typeof raw.folder === "string"
-      ? sanitizeFolderPath(raw.folder)
-      : defaultFolder;
-  const syncNativeSave = raw.syncNativeSave !== false;
-  return { mode, folder, syncNativeSave };
+  return {
+    mode: raw.mode === "local" ? "local" : "karakeep",
+    folder:
+      typeof raw.folder === "string"
+        ? sanitizeFolderPath(raw.folder)
+        : defaultFolder,
+    filenameTemplate: sanitizeFilenameTemplate(raw.filenameTemplate),
+    gallerySubfolders: raw.gallerySubfolders === true,
+    karakeepListMode:
+      raw.karakeepListMode === "collection" ? "collection" : "default",
+    autoTag: raw.autoTag === true,
+    syncNativeSave: raw.syncNativeSave !== false,
+  };
 }
 
 function loadAll() {
@@ -57,8 +83,32 @@ function loadAll() {
 }
 
 export function getDestination(pluginId) {
-  if (!pluginId) return { mode: "karakeep", folder: "", syncNativeSave: true };
+  if (!pluginId) {
+    return normalizeDestination(null, "");
+  }
   return normalizeDestination(loadAll()[pluginId], pluginId);
+}
+
+export function exportAllDestinations() {
+  const all = loadAll();
+  const clean = {};
+  for (const [pluginId, raw] of Object.entries(all)) {
+    if (!pluginId || !raw || typeof raw !== "object") continue;
+    clean[pluginId] = normalizeDestination(raw, pluginId);
+  }
+  return clean;
+}
+
+export function importAllDestinations(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const current = loadAll();
+  for (const [pluginId, entry] of Object.entries(raw)) {
+    if (!pluginId || typeof pluginId !== "string") continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    current[pluginId] = normalizeDestination(entry, pluginId);
+  }
+  writeStorage(DESTINATIONS_KEY, current);
+  return true;
 }
 
 export function isLocalMode(pluginId) {

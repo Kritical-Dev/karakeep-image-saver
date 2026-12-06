@@ -4,8 +4,10 @@ import { test } from "node:test";
 import {
   MAX_ENTRIES,
   SAVED_KEY,
+  exportSaved,
   getKarakeepBookmarkId,
   getSavedEntry,
+  importSaved,
   isSaved,
   isSavedForMode,
   markSaved,
@@ -95,4 +97,23 @@ test("isSavedForMode tracks local and Karakeep saves independently and reads leg
       assert.equal(isSavedForMode("img/fresh.jpg", "karakeep"), false);
     },
   );
+});
+
+test("exportSaved and importSaved merge valid entries and ignore malformed data", () => {
+  withGmStore({}, () => {
+    markSaved("a/1", "bm_1", { mode: "karakeep", now: 10 });
+    const exported = exportSaved();
+    assert.equal(exported["a/1"].id, "bm_1");
+
+    assert.equal(
+      importSaved({
+        "b/2": { localPath: "reddit/2.mp4", at: 20 },
+        bad: { at: 30 },
+      }),
+      true,
+    );
+    assert.equal(isSavedForMode("a/1", "karakeep"), true);
+    assert.equal(isSavedForMode("b/2", "local"), true);
+    assert.equal(isSaved("bad"), false);
+  });
 });

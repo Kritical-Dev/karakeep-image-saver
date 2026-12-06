@@ -150,3 +150,26 @@ test("buildDownloadPath preserves multi-photo suffixes even on >80-char captions
   assert.match(path2, /^x\/.+-2-of-3\.jpg$/);
   assert.ok(path1.slice("x/".length, -".jpg".length).length <= 80);
 });
+
+test("buildDownloadPath renders folder templates, filename templates, and gallery subfolders", () => {
+  const path = buildDownloadPath({
+    folder: "reddit/{collection}",
+    filenameTemplate: "{author}-{date}-{title}-{index}",
+    gallerySubfolder: "Mountain Set",
+    title: "Mountain Set (1/3)",
+    url: "https://i.redd.it/abc123.png",
+    mediaType: "image",
+    meta: {
+      site: "reddit",
+      collection: "EarthPorn",
+      author: "alice",
+      date: "2026-12-05",
+      id: "abc123",
+    },
+    index: 1,
+  });
+  assert.equal(
+    path,
+    "reddit/EarthPorn/mountain-set/alice-2026-12-05-mountain-set-1-3-1.png",
+  );
+});

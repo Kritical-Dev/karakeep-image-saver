@@ -16,13 +16,17 @@ import {
   saveConfig,
 } from "./config.js";
 import {
+  exportAllDestinations,
   getDestination,
+  importAllDestinations,
   sanitizeFolderPath,
   setDestination,
 } from "./destination.js";
 import { hasGmDownload } from "./download.js";
 import { SaveError, hasGmRequest } from "./http.js";
 import { describeTestError, fetchLists, testConnection } from "./karakeep.js";
+import { renderPathTemplate } from "./naming.js";
+import { exportSaved, importSaved } from "./saved.js";
 import { hasGmStorage } from "./storage.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -285,6 +289,28 @@ const STYLES = `
     cursor: pointer;
   }
   .ks-hint { margin: 10px 0 0; font-size: 11px; color: #7a7a82; }
+  .ks-backup-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .ks-secondary {
+    flex: 1;
+    padding: 7px 10px;
+    border: 1px solid #34343a;
+    border-radius: 8px;
+    background: #1f1f24;
+    color: #f2f2f3;
+    font: 500 12px/1.2 inherit;
+    cursor: pointer;
+  }
+  .ks-secondary:hover { background: #2a2a31; }
+  .ks-menu-sep {
+    height: 1px;
+    margin: 5px 4px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .ks-panel { max-height: 85vh; overflow-y: auto; }
   .ks-notice {
     position: fixed;
     right: 16px;
@@ -483,17 +509,18 @@ export class Overlay {
     return root;
   }
 
-  async openMenu(x, y) {
+  async openMenu(x, y, menuActions = null) {
     if (this.settingsOpen) return;
 
     this.mount();
     this.menuOpen = true;
+    this.menuActions = menuActions;
     const requestId = ++this.menuRequestId;
     this.handlers.onMenuOpen?.();
 
     const dest = getDestination(this.handlers.pluginId);
     if (dest.mode === "local") {
-      this.renderLocalMenu(dest);
+      this.renderLocalMenu(dest, menuActions);
       this.menu.classList.add("visible");
       this.positionMenu(x, y);
       return;
@@ -508,17 +535,48 @@ export class Overlay {
       lists = await fetchLists();
     } catch (error) {
       if (!this.menuOpen || requestId !== this.menuRequestId) return;
-      this.renderMenuError(error);
+      this.renderMenuError(error, menuActions);
       this.positionMenu(x, y);
       return;
     }
     if (!this.menuOpen || requestId !== this.menuRequestId) return;
 
-    this.renderMenuLists(lists);
+    this.renderMenuLists(lists, menuActions);
     this.positionMenu(x, y);
   }
 
-  renderLocalMenu(dest) {
+  appendQuickActions(container, menuActions, isLocal = false) {
+    if (!menuActions) return;
+    const items = [];
+    if (typeof menuActions.onOpenOriginal === "function") {
+      items.push(
+        this.actionMenuItem("Open full-res in new tab", () =>
+          menuActions.onOpenOriginal(),
+        ),
+      );
+    }
+    if (typeof menuActions.onForceSave === "function") {
+      items.push(
+        this.actionMenuItem(
+          isLocal ? "Force re-download" : "Force re-save",
+          () => menuActions.onForceSave(),
+        ),
+      );
+    }
+    if (typeof menuActions.onSaveAllSlides === "function") {
+      items.push(
+        this.actionMenuItem("Save all slides in post", () =>
+          menuActions.onSaveAllSlides(),
+        ),
+      );
+    }
+    if (items.length === 0) return;
+    const sep = document.createElement("div");
+    sep.className = "ks-menu-sep";
+    container.append(sep, ...items);
+  }
+
+  renderLocalMenu(dest, menuActions) {
     this.menu.textContent = "";
 
     const header = document.createElement("div");
@@ -548,6 +606,7 @@ export class Overlay {
         }
       }),
     );
+    this.appendQuickActions(body, menuActions, true);
 
     this.menu.append(header, note, body);
   }
@@ -594,7 +653,7 @@ export class Overlay {
     this.menu.append(header, note);
   }
 
-  renderMenuError(error) {
+  renderMenuError(error, menuActions) {
     let message = "Couldn't load your lists.";
     const unconfigured = !getConfig();
     if (unconfigured) {
@@ -616,18 +675,29 @@ export class Overlay {
         }),
       );
     }
+    this.appendQuickActions(this.menu, menuActions, false);
   }
 
-  renderMenuLists(lists) {
+  renderMenuLists(lists, menuActions) {
     this.menu.textContent = "";
     const defaultList = getDefaultList(this.handlers.pluginId);
     const explicitInbox = isExplicitInbox(this.handlers.pluginId);
+    const defaultListName = this.handlers.defaultListName || "";
+    const defaultListIcon = this.handlers.defaultListIcon || "";
     const fallbackName =
-      !defaultList && !explicitInbox && this.handlers.defaultListName
-        ? this.handlers.defaultListName.trim().toLowerCase()
+      !defaultList && !explicitInbox && defaultListName
+        ? defaultListName.trim().toLowerCase()
         : "";
-    const inboxChecked =
-      explicitInbox || (!defaultList && !this.handlers.defaultListName);
+    const inboxChecked = explicitInbox || (!defaultList && !defaultListName);
+    const hasExistingDefaultList = Boolean(
+      defaultListName &&
+      lists.some(
+        (list) =>
+          String(list.name || "")
+            .trim()
+            .toLowerCase() === defaultListName.trim().toLowerCase(),
+      ),
+    );
 
     const header = document.createElement("div");
     header.className = "ks-menu-header";
@@ -635,6 +705,17 @@ export class Overlay {
 
     const body = document.createElement("div");
     body.append(this.menuItem("No list (inbox)", inboxChecked, null));
+    if (defaultListName && !hasExistingDefaultList) {
+      const label = defaultListIcon
+        ? `${defaultListIcon} ${defaultListName} (default)`
+        : `${defaultListName} (default)`;
+      body.append(
+        this.menuItem(label, Boolean(fallbackName), {
+          autoDefault: true,
+          name: defaultListName,
+        }),
+      );
+    }
     for (const list of lists) {
       const label = list.icon ? `${list.icon} ${list.name}` : list.name;
       const checked = defaultList
@@ -647,7 +728,7 @@ export class Overlay {
           );
       body.append(this.menuItem(label, checked, list));
     }
-    if (lists.length === 0) {
+    if (lists.length === 0 && !defaultListName) {
       const empty = document.createElement("div");
       empty.className = "ks-menu-note";
       empty.textContent = "No editable lists yet.";
@@ -662,6 +743,7 @@ export class Overlay {
       this.openSettings(undefined, "local");
     });
 
+    this.appendQuickActions(body, menuActions, false);
     this.menu.append(header, body, localSwitch, foot);
   }
 
@@ -720,9 +802,20 @@ export class Overlay {
     const folderInput = el("input", {
       className: "ks-input ks-folder",
       type: "text",
-      placeholder: "e.g. x or media/x",
+      placeholder: "e.g. reddit/{collection} or media/x",
       autocomplete: "off",
       spellcheck: "false",
+    });
+    const filenameTemplateInput = el("input", {
+      className: "ks-input ks-filename-template",
+      type: "text",
+      placeholder: "Optional: {author}-{date}-{title}",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    const gallerySubfoldersCheckbox = el("input", {
+      type: "checkbox",
+      className: "ks-gallery-subfolders",
     });
     const folderPreview = el("div", { className: "ks-preview" });
     const localSection = el(
@@ -731,18 +824,46 @@ export class Overlay {
       el(
         "label",
         { className: "ks-field" },
-        el("span", null, "Subfolder (inside Downloads)"),
+        el("span", null, "Subfolder template (inside Downloads)"),
         folderInput,
+      ),
+      el(
+        "label",
+        { className: "ks-field" },
+        el("span", null, "Filename template (optional)"),
+        filenameTemplateInput,
+      ),
+      el(
+        "label",
+        { className: "ks-checkbox" },
+        gallerySubfoldersCheckbox,
+        el(
+          "span",
+          null,
+          "Put multi-item posts (galleries/carousels) in subfolders",
+        ),
       ),
       folderPreview,
       el(
         "p",
         { className: "ks-hint" },
-        "No Karakeep server needed. On Firefox + Tampermonkey, set ",
-        el("code", null, "Settings → Downloads → Download Mode"),
-        " to ",
+        "Tokens: ",
+        el("code", null, "{site}"),
+        ", ",
+        el("code", null, "{collection}"),
+        ", ",
+        el("code", null, "{author}"),
+        ", ",
+        el("code", null, "{date}"),
+        ", ",
+        el("code", null, "{id}"),
+        ", ",
+        el("code", null, "{title}"),
+        ", ",
+        el("code", null, "{index}"),
+        ". On Firefox + Tampermonkey, set Download Mode to ",
         el("strong", null, "Browser API"),
-        " so subfolders work.",
+        ".",
       ),
     );
 
@@ -790,6 +911,24 @@ export class Overlay {
         "JSON object sent only to your Karakeep server, never to image sites.",
       ),
     );
+    const karakeepListModeSelect = el(
+      "select",
+      { className: "ks-select ks-list-mode" },
+      el(
+        "option",
+        { value: "default" },
+        `Site default list (${this.handlers.defaultListName || "selected list"})`,
+      ),
+      el(
+        "option",
+        { value: "collection" },
+        "Collection list (board / subreddit / @handle)",
+      ),
+    );
+    const autoTagCheckbox = el("input", {
+      type: "checkbox",
+      className: "ks-auto-tag",
+    });
     const syncNativeCheckbox = el("input", {
       type: "checkbox",
       className: "ks-sync-native",
@@ -821,6 +960,18 @@ export class Overlay {
         el("span", null, "API key"),
         keyInput,
       ),
+      el(
+        "label",
+        { className: "ks-field" },
+        el("span", null, `List routing for ${siteLabel}`),
+        karakeepListModeSelect,
+      ),
+      el(
+        "label",
+        { className: "ks-checkbox" },
+        autoTagCheckbox,
+        el("span", null, "Auto-tag bookmarks (site, collection, author)"),
+      ),
       syncNativeLabel,
       advanced,
       el(
@@ -833,8 +984,38 @@ export class Overlay {
         " and ",
         el("code", null, "lists"),
         " scopes (",
+        el("code", null, "tags"),
+        " for auto-tagging, ",
         el("code", null, "users:read"),
         " optional).",
+      ),
+    );
+
+    const exportBtn = el(
+      "button",
+      { className: "ks-secondary", type: "button" },
+      "Export backup",
+    );
+    const importBtn = el(
+      "button",
+      { className: "ks-secondary", type: "button" },
+      "Import backup",
+    );
+    const importFileInput = el("input", {
+      type: "file",
+      accept: "application/json,.json",
+      className: "ks-sr-only",
+    });
+    const backupSection = el(
+      "details",
+      { className: "ks-advanced" },
+      el("summary", null, "Backup & restore settings (no API key)"),
+      el("div", { className: "ks-backup-row" }, exportBtn, importBtn),
+      importFileInput,
+      el(
+        "p",
+        { className: "ks-hint" },
+        "Exports per-site folders, templates, and saved-item history as JSON. API keys and custom headers are never exported.",
       ),
     );
 
@@ -870,15 +1051,45 @@ export class Overlay {
       ),
       localSection,
       karakeepSection,
+      backupSection,
       el("div", { className: "ks-actions" }, submit),
       status,
     );
 
+    const sampleMeta = {
+      site: this.handlers.pluginId || "site",
+      collection:
+        this.handlers.pluginId === "reddit"
+          ? "EarthPorn"
+          : this.handlers.pluginId === "pinterest"
+            ? "Design"
+            : "alice",
+      author: "alice",
+      date: "2026-12-05",
+      id: "12345",
+      title: "sample-post",
+      index: 1,
+    };
+
     const syncFolderPreview = () => {
-      const clean = sanitizeFolderPath(folderInput.value);
-      folderPreview.textContent = clean
-        ? `Downloads/${clean}/<file>`
-        : "Downloads/<file>";
+      const renderedFolder = folderInput.value.includes("{")
+        ? renderPathTemplate(folderInput.value, sampleMeta, {
+            allowSlashes: true,
+          })
+        : folderInput.value;
+      const cleanFolder = sanitizeFolderPath(renderedFolder);
+      const renderedFile = filenameTemplateInput.value.trim()
+        ? renderPathTemplate(filenameTemplateInput.value, sampleMeta, {
+            allowSlashes: false,
+            maxLength: 80,
+          }) || "sample-post"
+        : "sample-post";
+      const galleryPart = gallerySubfoldersCheckbox.checked
+        ? "/sample-post"
+        : "";
+      folderPreview.textContent = cleanFolder
+        ? `Downloads/${cleanFolder}${galleryPart}/${renderedFile}.jpg`
+        : `Downloads${galleryPart}/${renderedFile}.jpg`;
     };
 
     const syncModeView = () => {
@@ -904,12 +1115,85 @@ export class Overlay {
       }
     };
 
+    exportBtn.addEventListener("click", () => {
+      const backup = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        destinations: exportAllDestinations(),
+        saved: exportSaved(),
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "karakeep-saver-backup.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.setStatus("Exported settings and saved history (no API key).", "ok");
+    });
+
+    importBtn.addEventListener("click", () => {
+      importFileInput.value = "";
+      importFileInput.click();
+    });
+
+    importFileInput.addEventListener("change", () => {
+      const file = importFileInput.files?.[0];
+      if (!file) return;
+      void file
+        .text()
+        .then((text) => {
+          const parsed = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object") {
+            throw new Error("Invalid backup file.");
+          }
+          let importedAny = false;
+          if (parsed.destinations) {
+            importedAny =
+              importAllDestinations(parsed.destinations) || importedAny;
+          }
+          if (parsed.saved) {
+            importedAny = importSaved(parsed.saved) || importedAny;
+          }
+          if (!importedAny) {
+            this.setStatus(
+              "Backup file contained no recognizable data.",
+              "error",
+            );
+            return;
+          }
+          const updated = getDestination(this.handlers.pluginId);
+          modeSelect.value = updated.mode;
+          folderInput.value = updated.folder;
+          filenameTemplateInput.value = updated.filenameTemplate;
+          gallerySubfoldersCheckbox.checked = updated.gallerySubfolders;
+          karakeepListModeSelect.value = updated.karakeepListMode;
+          autoTagCheckbox.checked = updated.autoTag;
+          syncNativeCheckbox.checked = updated.syncNativeSave !== false;
+          syncModeView();
+          this.handlers.onSettingsChanged();
+          this.setStatus("Imported settings and saved history.", "ok");
+        })
+        .catch(() => {
+          this.setStatus("Could not import backup JSON.", "error");
+        });
+    });
+
     modeSelect.addEventListener("change", syncModeView);
     folderInput.addEventListener("input", syncFolderPreview);
+    filenameTemplateInput.addEventListener("input", syncFolderPreview);
+    gallerySubfoldersCheckbox.addEventListener("change", syncFolderPreview);
     serverInput.addEventListener("input", syncServerHints);
     closeBtn.addEventListener("click", () => this.closeSettings());
     submit.addEventListener("click", () => void this.submitSettings());
-    for (const input of [folderInput, serverInput, keyInput]) {
+    for (const input of [
+      folderInput,
+      filenameTemplateInput,
+      serverInput,
+      keyInput,
+    ]) {
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();
@@ -922,6 +1206,10 @@ export class Overlay {
       root,
       modeSelect,
       folderInput,
+      filenameTemplateInput,
+      gallerySubfoldersCheckbox,
+      karakeepListModeSelect,
+      autoTagCheckbox,
       serverInput,
       httpWarn,
       keysLink,
@@ -1012,6 +1300,10 @@ export class Overlay {
     const {
       modeSelect,
       folderInput,
+      filenameTemplateInput,
+      gallerySubfoldersCheckbox,
+      karakeepListModeSelect,
+      autoTagCheckbox,
       serverInput,
       keyInput,
       syncNativeCheckbox,
@@ -1026,6 +1318,10 @@ export class Overlay {
     const activeMode = modeOverride || dest.mode;
     modeSelect.value = activeMode;
     folderInput.value = dest.folder;
+    filenameTemplateInput.value = dest.filenameTemplate || "";
+    gallerySubfoldersCheckbox.checked = dest.gallerySubfolders === true;
+    karakeepListModeSelect.value = dest.karakeepListMode || "default";
+    autoTagCheckbox.checked = dest.autoTag === true;
     syncNativeCheckbox.checked = dest.syncNativeSave !== false;
     syncModeView();
 
@@ -1098,6 +1394,10 @@ export class Overlay {
     const {
       modeSelect,
       folderInput,
+      filenameTemplateInput,
+      gallerySubfoldersCheckbox,
+      karakeepListModeSelect,
+      autoTagCheckbox,
       serverInput,
       keyInput,
       syncNativeCheckbox,
@@ -1117,6 +1417,8 @@ export class Overlay {
       const saved = setDestination(this.handlers.pluginId, {
         mode: "local",
         folder: folderInput.value,
+        filenameTemplate: filenameTemplateInput.value,
+        gallerySubfolders: gallerySubfoldersCheckbox.checked,
       });
       const targetPath = saved?.folder
         ? `Downloads/${saved.folder}`
@@ -1184,6 +1486,8 @@ export class Overlay {
       }
       setDestination(this.handlers.pluginId, {
         mode: "karakeep",
+        karakeepListMode: karakeepListModeSelect.value,
+        autoTag: autoTagCheckbox.checked,
         syncNativeSave: syncNativeCheckbox.checked,
       });
       this.setStatus(`Connected as ${who}`, "ok");

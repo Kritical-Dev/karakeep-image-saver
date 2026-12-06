@@ -91,3 +91,40 @@ export function markSaved(key, ref, optionsOrNow = Date.now()) {
 export function resetSaved() {
   writeStorage(SAVED_KEY, {});
 }
+
+export function exportSaved() {
+  return load();
+}
+
+export function importSaved(entries) {
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    return false;
+  }
+  const merged = load();
+  for (const [key, entry] of Object.entries(entries)) {
+    if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const clean = {};
+    if (typeof entry.id === "string" && entry.id) clean.id = entry.id;
+    if (typeof entry.localPath === "string" && entry.localPath) {
+      clean.localPath = entry.localPath;
+    }
+    if (!clean.id && !clean.localPath) continue;
+    clean.at =
+      typeof entry.at === "number" && Number.isFinite(entry.at)
+        ? entry.at
+        : Date.now();
+    merged[key] = { ...merged[key], ...clean };
+  }
+
+  const keys = Object.keys(merged);
+  if (keys.length > MAX_ENTRIES) {
+    keys.sort((a, b) => (merged[a]?.at || 0) - (merged[b]?.at || 0));
+    for (const stale of keys.slice(0, keys.length - MAX_ENTRIES)) {
+      delete merged[stale];
+    }
+  }
+  writeStorage(SAVED_KEY, merged);
+  return true;
+}

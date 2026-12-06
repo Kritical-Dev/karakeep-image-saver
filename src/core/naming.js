@@ -29,7 +29,10 @@ const MEDIA_EXTENSIONS = {
 export function cleanTitle(raw, pluginClean) {
   if (!raw) return "";
 
-  let title = String(raw).replace(/\s+/g, " ").trim();
+  let title = String(raw)
+    .replace(/\s+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}]+/gu, "")
+    .trim();
   if (typeof pluginClean === "function") {
     title = String(pluginClean(title) ?? "")
       .replace(/\s+/g, " ")
@@ -117,4 +120,111 @@ export function buildFileName(title, contentType, fallbackBase = "image") {
 export function formatTimestamp(date) {
   const pad = (value) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatIsoDate(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function cleanTokenSegment(raw, maxLength = 64) {
+  if (raw === undefined || raw === null) return "";
+  return String(raw)
+    .replace(/\s+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}]+/gu, "")
+    .replace(/[<>:"|?*\\/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "")
+    .slice(0, maxLength)
+    .trim();
+}
+
+/**
+ * Render a normalized path or filename template with tokens:
+ * `{site}`, `{collection}` (aliases: `{subreddit}`, `{board}`),
+ * `{author}` (alias: `{username}`), `{date}`, `{id}`, `{title}`, `{index}`.
+ */
+export function renderPathTemplate(
+  template,
+  context = {},
+  { allowSlashes = false, maxLength = 80 } = {},
+) {
+  if (typeof template !== "string" || !template.trim()) return "";
+
+  const collection = cleanTokenSegment(context.collection);
+  const author = cleanTokenSegment(context.author);
+  const values = {
+    site: slugify(context.site || "", 32),
+    collection,
+    subreddit: collection,
+    board: collection,
+    author,
+    username: author,
+    date: cleanTokenSegment(context.date || formatIsoDate(), 20),
+    id: cleanTokenSegment(context.id, 48),
+    title: slugify(context.title || "", 60),
+    index:
+      typeof context.index === "number" && context.index > 0
+        ? String(context.index)
+        : "",
+  };
+
+  const replaced = template.replace(/\{([a-z_]+)\}/gi, (_match, rawKey) => {
+    const key = String(rawKey).toLowerCase();
+    return Object.hasOwn(values, key) ? values[key] : "";
+  });
+
+  if (allowSlashes) {
+    return replaced
+      .replace(/\\/g, "/")
+      .split("/")
+      .map((segment) =>
+        segment
+          .replace(/[<>:"|?*\p{Cc}\p{Cf}]+/gu, "")
+          .replace(/\s+/g, " ")
+          .replace(/^[-_\s.]+|[-_\s.]+$/g, "")
+          .slice(0, 64),
+      )
+      .filter(
+        (segment) => segment.length > 0 && segment !== "." && segment !== "..",
+      )
+      .join("/");
+  }
+
+  return replaced
+    .replace(/[<>:"|?*\\/\p{Cc}\p{Cf}]+/gu, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/_{2,}/g, "_")
+    .replace(/^[-_.]+|[-_.]+$/g, "")
+    .slice(0, maxLength)
+    .replace(/[-_.]+$/, "");
+}
+
+/**
+ * Build a deduplicated, clean list of Karakeep tag names from normalized item
+ * metadata (`site`, `collection`, `author`).
+ */
+export function buildAutoTags(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  const raw = [meta.site, meta.collection, meta.author];
+  const seen = new Set();
+  const tags = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const cleaned = entry
+      .replace(/\s+/g, " ")
+      .replace(/[\p{Cc}\p{Cf}]+/gu, "")
+      .replace(/^[@#]+/, "")
+      .trim()
+      .slice(0, 40);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(cleaned);
+    if (tags.length >= 6) break;
+  }
+  return tags;
 }

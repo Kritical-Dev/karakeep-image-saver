@@ -403,3 +403,27 @@ export async function addBookmarkToList(listId, bookmarkId, candidate) {
     throw httpError(status, parseErrorText(text));
   }
 }
+
+/**
+ * Attach one or more tag names to an existing bookmark (`POST
+ * /api/v1/bookmarks/:id/tags`). Karakeep auto-creates missing tags.
+ */
+export async function attachTagsToBookmark(bookmarkId, tagNames, candidate) {
+  const cleanTags = (tagNames || [])
+    .map((name) => String(name || "").trim())
+    .filter(Boolean);
+  if (cleanTags.length === 0) return;
+
+  const config = requireConfig(candidate);
+  const { status, text } = await apiRequest({
+    method: "POST",
+    url: `${config.server}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}/tags`,
+    headers: apiHeaders(config, { "Content-Type": "application/json" }),
+    data: JSON.stringify({
+      tags: cleanTags.map((tagName) => ({ tagName, attachedBy: "human" })),
+    }),
+  });
+  if (status < 200 || status >= 300) {
+    throw httpError(status, parseErrorText(text));
+  }
+}

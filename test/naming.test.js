@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  buildAutoTags,
   buildFileName,
   cleanTitle,
   disambiguateTitles,
   extensionForContentType,
   pickTitle,
+  renderPathTemplate,
   slugify,
 } from "../src/core/naming.js";
 
@@ -66,4 +68,45 @@ test("buildFileName uses the content type and disambiguateTitles numbers duplica
     "Unique",
     "Same (2/2)",
   ]);
+});
+
+test("renderPathTemplate resolves normalized tokens safely and buildAutoTags deduplicates tags", () => {
+  assert.equal(
+    renderPathTemplate(
+      "{site}/{collection}/../{author}",
+      { site: "reddit", collection: "EarthPorn", author: "alice" },
+      { allowSlashes: true },
+    ),
+    "reddit/EarthPorn/alice",
+  );
+  assert.equal(
+    renderPathTemplate(
+      "{author}-{date}-{title}-{index}",
+      {
+        author: "alice",
+        date: "2026-12-05",
+        title: "Mountain Sunrise!",
+        index: 2,
+      },
+      { allowSlashes: false },
+    ),
+    "alice-2026-12-05-mountain-sunrise-2",
+  );
+  assert.equal(
+    renderPathTemplate(
+      "{author}-{title}",
+      { title: "No Author" },
+      { allowSlashes: false },
+    ),
+    "no-author",
+  );
+
+  assert.deepEqual(
+    buildAutoTags({
+      site: "reddit",
+      collection: "EarthPorn",
+      author: "EarthPorn",
+    }),
+    ["reddit", "EarthPorn"],
+  );
 });

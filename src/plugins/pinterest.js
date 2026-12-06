@@ -569,6 +569,32 @@ export const pinterest = {
     return normalizePinimgUrl(imageUrl);
   },
 
+  getItemMeta(img) {
+    const scope =
+      img?.closest?.(PIN_CONTAINER) ||
+      img?.closest?.(CLOSEUP_CONTAINER) ||
+      null;
+    const board = mapBoardToListName(
+      findBoardNameInScope(scope) ||
+        (typeof location !== "undefined" &&
+        location.pathname.startsWith("/pin/") &&
+        typeof document !== "undefined"
+          ? findBoardNameInScope(document)
+          : ""),
+    );
+    const pinHref =
+      img?.closest?.(PIN_LINK)?.getAttribute?.("href") ||
+      scope?.querySelector?.(PIN_LINK)?.getAttribute?.("href") ||
+      (typeof location !== "undefined" ? location.pathname : "");
+    const pinMatch = /\/pin\/(\d+)/.exec(pinHref || "");
+    return {
+      site: "pinterest",
+      collection:
+        board && board !== DEFAULT_PINTEREST_LIST_NAME ? board : undefined,
+      id: pinMatch ? pinMatch[1] : undefined,
+    };
+  },
+
   noiseTitles: ["pin", "pinterest"],
 
   cleanTitle(raw) {

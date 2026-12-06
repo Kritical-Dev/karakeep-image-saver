@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { SaveError } from "../src/core/http.js";
 import {
+  attachTagsToBookmark,
   buildMultipartBody,
   clearListsCache,
   createBookmark,
@@ -285,6 +286,31 @@ test("findOrCreateListByName matches case-insensitively, caches lookups, and cre
       assert.equal(postCount, 1);
 
       clearListsCache();
+    },
+  );
+});
+
+test("attachTagsToBookmark posts human tagName entries to /api/v1/bookmarks/:id/tags", async () => {
+  const requests = [];
+  await withGmRequest(
+    (req) => {
+      requests.push(req);
+      return { status: 200, responseText: "{}" };
+    },
+    async () => {
+      await attachTagsToBookmark("bm_123", ["reddit", "EarthPorn", ""], config);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "POST");
+      assert.equal(
+        requests[0].url,
+        "https://karakeep.example.com/api/v1/bookmarks/bm_123/tags",
+      );
+      assert.deepEqual(JSON.parse(requests[0].data), {
+        tags: [
+          { tagName: "reddit", attachedBy: "human" },
+          { tagName: "EarthPorn", attachedBy: "human" },
+        ],
+      });
     },
   );
 });

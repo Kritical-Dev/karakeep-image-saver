@@ -13,14 +13,14 @@ import {
 } from "./config.js";
 import { getDestination } from "./destination.js";
 import { hasGmDownload, performLocalSave } from "./download.js";
-import { SaveError, apiJson, hasGmRequest } from "./http.js";
+import { SaveError, apiRequest, hasGmRequest } from "./http.js";
 import { InlineManager } from "./inline.js";
 import {
   addBookmarkToList,
   clearListsCache,
   findOrCreateListByName,
 } from "./karakeep.js";
-import { disambiguateTitles, pickTitle } from "./naming.js";
+import { buildAutoTags, disambiguateTitles, pickTitle } from "./naming.js";
 import { ERROR_MESSAGES, describeListError, performSave } from "./save.js";
 import { getKarakeepBookmarkId, isSavedForMode, resetSaved } from "./saved.js";
 import { hasGmStorage } from "./storage.js";
@@ -62,6 +62,7 @@ function start() {
   let needsAuth = false;
   // Tracks a list picked via right-click while a save is already in flight.
   let pendingList;
+  let batchCancel = null;
 
   // Saves are serialized: one image costs two API calls and the server allows
   // 30 of each per minute.
@@ -85,17 +86,62 @@ function start() {
     return safe;
   }
 
-  async function fetchPluginMetadataJson(url) {
+  async function fetchPluginMetadataJson(url, options = {}) {
     if (!isHttpsUrl(url) || !plugin.isAllowedMetadataUrl?.(url)) {
       throw new SaveError("unsupported", "Blocked metadata URL");
     }
-    return apiJson({ method: "GET", url });
+    const headers = {};
+    if (options?.headers && typeof options.headers === "object") {
+      for (const [name, value] of Object.entries(options.headers)) {
+        const lower = name.toLowerCase();
+        if (
+          (lower === "accept" || lower === "authorization") &&
+          typeof value === "string" &&
+          value &&
+          !/[\r\n]/.test(value)
+        ) {
+          headers[name] = value;
+        }
+      }
+    }
+    let response;
+    try {
+      response = await apiRequest({ method: "GET", url, headers });
+    } catch (error) {
+      if (error instanceof SaveError && error.code === "grant_missing") {
+        throw error;
+      }
+      throw new SaveError(
+        "network",
+        "Couldn't fetch video metadata",
+        error?.message || "",
+      );
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new SaveError(
+        "unsupported",
+        "Couldn't extract MP4 stream for this video",
+        `HTTP ${response.status}`,
+        false,
+        response.status,
+      );
+    }
+    try {
+      return JSON.parse(response.text);
+    } catch {
+      throw new SaveError(
+        "unsupported",
+        "Couldn't extract MP4 stream for this video",
+        "Invalid metadata JSON",
+      );
+    }
   }
 
   const overlay = new Overlay({
     pluginId: plugin.id,
     pluginLabel: plugin.label,
     defaultListName: plugin.defaultListName,
+    defaultListIcon: plugin.defaultListIcon,
     nativeSaveSyncLabel: plugin.nativeSaveSyncLabel,
     onActivate: () => void activate(),
     onHoverStart: () => {
@@ -128,6 +174,12 @@ function start() {
     GM_registerMenuCommand("Karakeep: settings", () => {
       overlay.openSettings();
     });
+    if (isInlineMode) {
+      GM_registerMenuCommand(
+        "Karakeep: save all visible posts on page",
+        () => void saveAllVisiblePosts(),
+      );
+    }
     GM_registerMenuCommand("Karakeep: forget saved images", () => {
       resetSaved();
       if (isInlineMode) {
@@ -181,7 +233,28 @@ function start() {
     return ensureReadyForItems([{ type: "image" }]);
   }
 
-  async function saveMediaItems(rawItems, { list, onProgress } = {}) {
+  async function resolveCollectionList(collectionName) {
+    if (!collectionName) return undefined;
+    try {
+      const resolved = await enqueue(() =>
+        findOrCreateListByName(collectionName, {
+          icon: plugin.defaultListIcon || "📌",
+        }),
+      );
+      return resolved.list;
+    } catch (error) {
+      console.warn(
+        `[karakeep] couldn't resolve collection list "${collectionName}"`,
+        error,
+      );
+      return undefined;
+    }
+  }
+
+  async function saveMediaItems(
+    rawItems,
+    { list, force = false, onProgress } = {},
+  ) {
     const dest = getDestination(plugin.id);
 
     const prepared = rawItems
@@ -196,22 +269,32 @@ function start() {
           typeof item.resolveCandidates === "function",
       );
 
-    const uniqueTitles = disambiguateTitles(
-      prepared.map((item) => item.title || `${plugin.label} media`),
+    const rawTitles = prepared.map(
+      (item) => item.title || `${plugin.label} media`,
     );
+    const uniqueTitles = disambiguateTitles(rawTitles);
     const unsaved = prepared
-      .map((item, idx) => ({ ...item, title: uniqueTitles[idx] }))
+      .map((item, idx) => ({
+        ...item,
+        title: uniqueTitles[idx],
+        batchIndex: idx + 1,
+      }))
       .filter((item) => {
+        if (force) return true;
         const itemMode =
           dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
         return !isSavedForMode(item.key, itemMode);
       });
+
+    const gallerySubfolder =
+      dest.gallerySubfolders && prepared.length > 1 ? rawTitles[0] : undefined;
 
     let savedCount = 0;
     let localCount = 0;
     let karakeepCount = 0;
     let warning;
     let lastFailure = null;
+    let lastListName = list?.name;
     const bookmarkIds = [];
 
     for (let i = 0; i < unsaved.length; i += 1) {
@@ -257,6 +340,22 @@ function start() {
       // Videos always download locally because Karakeep asset bookmarks only
       // accept images and PDFs.
       const saveLocally = dest.mode === "local" || item.type === "video";
+      let targetList = list;
+      if (
+        !saveLocally &&
+        dest.karakeepListMode === "collection" &&
+        item.meta?.collection
+      ) {
+        targetList =
+          (await resolveCollectionList(item.meta.collection)) || list;
+      }
+      if (targetList?.name) lastListName = targetList.name;
+
+      const tags =
+        !saveLocally && dest.autoTag
+          ? buildAutoTags({ site: plugin.id, ...item.meta })
+          : undefined;
+
       const result = await enqueue(() =>
         saveLocally
           ? performLocalSave({
@@ -264,6 +363,10 @@ function start() {
               imageKey: item.key,
               title: item.title,
               folder: dest.folder,
+              filenameTemplate: dest.filenameTemplate,
+              gallerySubfolder,
+              meta: { site: plugin.id, ...item.meta },
+              index: prepared.length > 1 ? item.batchIndex : undefined,
               mediaType: item.type,
             })
           : performSave({
@@ -271,7 +374,8 @@ function start() {
               imageKey: item.key,
               title: item.title,
               sourceUrl: item.sourceUrl,
-              listId: list?.id,
+              listId: targetList?.id,
+              tags,
             }),
       );
 
@@ -280,7 +384,7 @@ function start() {
         if (saveLocally) localCount += 1;
         else karakeepCount += 1;
         if (result.bookmarkId) bookmarkIds.push(result.bookmarkId);
-        if (result.listNotFound) {
+        if (result.listNotFound && targetList?.id === list?.id) {
           setDefaultList(plugin.id, null, { clear: true });
         }
         if (result.warning && !warning) {
@@ -303,6 +407,7 @@ function start() {
       ok: !lastFailure,
       mode: dest.mode,
       folder: dest.folder,
+      listName: lastListName,
       savedCount,
       localCount,
       karakeepCount,
@@ -314,9 +419,9 @@ function start() {
     };
   }
 
-  function getEntryMediaItems(entry) {
+  function getEntryMediaItems(entry, { allSlides = false } = {}) {
     if (typeof entry.target.getMediaItems === "function") {
-      return entry.target.getMediaItems({ allowVideos: true });
+      return entry.target.getMediaItems({ allowVideos: true, allSlides });
     }
     return (entry.target.getImages?.() ?? []).map((img) => {
       const url = img.currentSrc || img.src || "";
@@ -326,6 +431,7 @@ function start() {
         candidates: buildImageCandidates(img, plugin),
         title: pickTitle(plugin.getTitleCandidates(img), plugin.label, plugin),
         sourceUrl: plugin.getSourcePageUrl(img),
+        meta: plugin.getItemMeta?.(img) || { site: plugin.id },
       };
     });
   }
@@ -354,18 +460,49 @@ function start() {
     }
   }
 
-  async function activateInline(entry) {
+  async function openEntryOriginal(entry) {
+    const items = getEntryMediaItems(entry);
+    const first = items[0];
+    if (!first) return;
+    let candidates = filterAllowedMediaUrls(first.candidates);
+    if (
+      candidates.length === 0 &&
+      typeof first.resolveCandidates === "function"
+    ) {
+      try {
+        candidates = filterAllowedMediaUrls(
+          await first.resolveCandidates(fetchPluginMetadataJson),
+        );
+      } catch (error) {
+        console.warn("[karakeep] couldn't resolve media URL", error);
+      }
+    }
+    if (candidates[0]) {
+      window.open(candidates[0], "_blank", "noopener,noreferrer");
+    } else {
+      overlay.showNotice("Couldn't find a full-resolution media URL.");
+    }
+  }
+
+  async function activateInline(
+    entry,
+    { force = false, allSlides = false } = {},
+  ) {
     if (entry.busy) return;
 
-    const items = getEntryMediaItems(entry);
+    const items = getEntryMediaItems(entry, { allSlides });
     if (items.length === 0) return;
 
     const dest = getDestination(plugin.id);
-    const unsavedItems = items.filter((item) => {
-      const itemMode =
-        dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
-      return !isSavedForMode(item.key, itemMode);
-    });
+    const unsavedItems = force
+      ? items
+      : items.filter((item) => {
+          const itemMode =
+            dest.mode === "local" || item.type === "video"
+              ? "local"
+              : "karakeep";
+          return !isSavedForMode(item.key, itemMode);
+        });
     if (unsavedItems.length === 0) {
       inlineManager?.syncAll();
       return;
@@ -384,6 +521,7 @@ function start() {
 
     const summary = await saveMediaItems(items, {
       list: defaultList,
+      force,
       onProgress: (index, total) => {
         if (total > 1) {
           entry.control.setState("saving", `Saving ${index}/${total}…`);
@@ -400,6 +538,7 @@ function start() {
       const destText = summary.folder
         ? `Downloads/${summary.folder}`
         : "Downloads";
+      const listDisplay = summary.listName || defaultList?.name;
       let label;
       if (summary.localCount > 0 && summary.karakeepCount === 0) {
         label = `${countText} to ${destText}`;
@@ -408,8 +547,8 @@ function start() {
       } else {
         label =
           summary.warning ??
-          (defaultList?.name
-            ? `${countText} to ${defaultList.name}`
+          (listDisplay
+            ? `${countText} to ${listDisplay}`
             : `${countText} to Karakeep`);
       }
       entry.control.setState("saved", label);
@@ -435,6 +574,70 @@ function start() {
     inlineManager?.syncAll();
   }
 
+  async function saveAllVisiblePosts() {
+    if (!inlineManager) return;
+    if (batchCancel) {
+      batchCancel();
+      overlay.showNotice("Stopped batch save.");
+      return;
+    }
+
+    inlineManager.scan();
+    const dest = getDestination(plugin.id);
+    const pendingEntries = Array.from(inlineManager.entries).filter((entry) => {
+      if (entry.busy || !entry.control.host.isConnected) return false;
+      const items = getEntryMediaItems(entry);
+      return items.some((item) => {
+        const mode =
+          dest.mode === "local" || item.type === "video" ? "local" : "karakeep";
+        return !isSavedForMode(item.key, mode);
+      });
+    });
+
+    if (pendingEntries.length === 0) {
+      overlay.showNotice("All visible posts are already saved.");
+      return;
+    }
+
+    let cancelled = false;
+    batchCancel = () => {
+      cancelled = true;
+    };
+
+    let done = 0;
+    try {
+      for (let i = 0; i < pendingEntries.length; i += 1) {
+        if (cancelled || needsAuth) break;
+        overlay.showNotice(
+          `Batch saving ${i + 1}/${pendingEntries.length} (run menu command again to stop)…`,
+        );
+        await activateInline(pendingEntries[i]);
+        done += 1;
+      }
+    } finally {
+      batchCancel = null;
+    }
+
+    if (!cancelled) {
+      overlay.showNotice(`Batch save finished (${done} posts processed).`);
+    }
+  }
+
+  function buildInlineMenuActions(entry) {
+    const activeItems = getEntryMediaItems(entry);
+    const allItems = getEntryMediaItems(entry, { allSlides: true });
+    return {
+      onOpenOriginal: () => void openEntryOriginal(entry),
+      onForceSave: () => void activateInline(entry, { force: true }),
+      ...(allItems.length > activeItems.length
+        ? {
+            onSaveAllSlides: () =>
+              void activateInline(entry, { allSlides: true }),
+          }
+        : {}),
+    };
+  }
+
   async function selectInlineList(list) {
     const entry = activeInlineEntry;
     activeInlineEntry = null;
@@ -442,6 +645,17 @@ function start() {
     if (!list) {
       setDefaultList(plugin.id, null);
       overlay.showNotice(`New saves from ${plugin.label} go to your inbox.`);
+      return;
+    }
+
+    if (list.autoDefault) {
+      setDefaultList(plugin.id, null, { clear: true });
+      overlay.showNotice(
+        `New saves from ${plugin.label} will auto-save to "${list.name}".`,
+      );
+      if (entry) {
+        await activateInline(entry);
+      }
       return;
     }
 
@@ -605,12 +819,21 @@ function start() {
           continue;
         }
 
+        const tags = dest.autoTag
+          ? buildAutoTags({
+              site: plugin.id,
+              collection:
+                listName !== plugin.defaultListName ? listName : undefined,
+            })
+          : undefined;
+
         const result = await performSave({
           candidates: item.candidates,
           imageKey: item.imageKey,
           title: item.title,
           sourceUrl: item.sourceUrl,
           listId: resolved.list.id,
+          tags,
         });
 
         if (result.ok) {
@@ -692,7 +915,7 @@ function start() {
       onActivate: (entry) => void activateInline(entry),
       onContextMenu: (entry, x, y) => {
         activeInlineEntry = entry;
-        void overlay.openMenu(x, y);
+        void overlay.openMenu(x, y, buildInlineMenuActions(entry));
       },
     });
     inlineManager.start();
@@ -978,6 +1201,17 @@ function start() {
           isSavedForMode(current.key, dest.mode) ? "saved" : "idle",
           "New saves from this site go to your inbox",
         );
+      }
+      return;
+    }
+
+    if (list.autoDefault) {
+      setDefaultList(plugin.id, null, { clear: true });
+      overlay.showNotice(
+        `New saves from ${plugin.label} will auto-save to "${list.name}".`,
+      );
+      if (current && !busy) {
+        await activate();
       }
       return;
     }

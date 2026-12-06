@@ -34,6 +34,13 @@
  *   injects a Save button into each target container instead of using a hover
  *   overlay.
  *
+ * @typedef {Object} MediaItemMeta
+ * @property {string} [site]                   Plugin id (`pinterest`, `x`, `instagram`, `reddit`).
+ * @property {string} [collection]             Site grouping (board, subreddit, handle).
+ * @property {string} [author]                 Creator username/handle.
+ * @property {string} [id]                     Post/pin/tweet/media ID.
+ * @property {string} [date]                   ISO date (`YYYY-MM-DD`).
+ *
  * @typedef {Object} InlineMediaItem
  * @property {"image" | "video"} type
  * @property {string} key
@@ -41,11 +48,12 @@
  * @property {(fetchJson: (url: string) => Promise<unknown>) => Promise<string[]>} [resolveCandidates]
  * @property {string} title
  * @property {string} sourceUrl
+ * @property {MediaItemMeta} [meta]
  *
  * @typedef {Object} InlineTarget
  * @property {Element} container               Action bar / host element to append the button into.
  * @property {() => HTMLImageElement[]} [getImages]
- * @property {(options?: { allowVideos?: boolean }) => InlineMediaItem[]} [getMediaItems]
+ * @property {(options?: { allowVideos?: boolean, allSlides?: boolean }) => InlineMediaItem[]} [getMediaItems]
  * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).
  * @property {"ghost" | "pill"} [variant]      Visual style: `"ghost"` (X action bar) or `"pill"` (Pinterest overlay).
  */

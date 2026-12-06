@@ -7,7 +7,7 @@
 
 import { sanitizeFolderPath } from "./destination.js";
 import { FETCH_TIMEOUT_MS, SaveError } from "./http.js";
-import { buildFileName } from "./naming.js";
+import { buildFileName, renderPathTemplate, slugify } from "./naming.js";
 import { markSaved } from "./saved.js";
 
 const FORMAT_TO_EXT = {
@@ -51,21 +51,60 @@ export function inferExtensionFromUrl(rawUrl, mediaType) {
 }
 
 /**
- * Resolve the relative download path (`<folder>/<fileName>`). Structured as a
- * single hook point so optional future filtering rules can compute subfolders
- * without changing plugins or the download transport.
+ * Resolve the relative download path (`<folder>/<fileName>`), supporting
+ * normalized `{site}`, `{collection}`, `{author}`, `{date}`, `{id}`, `{title}`,
+ * and `{index}` templates plus optional multi-item gallery subfolders.
  */
-export function buildDownloadPath({ folder, title, url, mediaType }) {
+export function buildDownloadPath({
+  folder,
+  filenameTemplate,
+  gallerySubfolder,
+  title,
+  url,
+  mediaType,
+  meta,
+  index,
+}) {
   const ext = inferExtensionFromUrl(url, mediaType);
   const contentType = EXT_TO_CONTENT_TYPE[ext];
-  const fileName = buildFileName(
+  const templateContext = {
+    ...meta,
     title,
-    contentType,
-    mediaType === "video" ? "video" : "image",
-  );
+    index,
+  };
+
+  let fileName;
+  if (typeof filenameTemplate === "string" && filenameTemplate.trim()) {
+    const renderedStem = renderPathTemplate(filenameTemplate, templateContext, {
+      allowSlashes: false,
+      maxLength: 80,
+    });
+    if (renderedStem) {
+      fileName = `${renderedStem}${ext}`;
+    }
+  }
+  if (!fileName) {
+    fileName = buildFileName(
+      title,
+      contentType,
+      mediaType === "video" ? "video" : "image",
+    );
+  }
   const safeFile = fileName.replace(/[\\/]/g, "_");
-  const safeFolder = sanitizeFolderPath(folder);
-  return safeFolder ? `${safeFolder}/${safeFile}` : safeFile;
+
+  const renderedFolder =
+    typeof folder === "string" && folder.includes("{")
+      ? renderPathTemplate(folder, templateContext, { allowSlashes: true })
+      : folder;
+  const parts = [];
+  const safeFolder = sanitizeFolderPath(renderedFolder);
+  if (safeFolder) parts.push(safeFolder);
+  if (gallerySubfolder) {
+    const safeGallery = sanitizeFolderPath(slugify(gallerySubfolder, 60));
+    if (safeGallery) parts.push(safeGallery);
+  }
+  parts.push(safeFile);
+  return parts.join("/");
 }
 
 export function gmDownloadOnce({ url, name, mediaType }) {
@@ -133,6 +172,10 @@ export async function performLocalSave({
   imageKey,
   title,
   folder,
+  filenameTemplate,
+  gallerySubfolder,
+  meta,
+  index,
   mediaType = "image",
   downloadFile = gmDownloadOnce,
 }) {
@@ -146,7 +189,16 @@ export async function performLocalSave({
 
   let lastError = null;
   for (const url of candidates) {
-    const path = buildDownloadPath({ folder, title, url, mediaType });
+    const path = buildDownloadPath({
+      folder,
+      filenameTemplate,
+      gallerySubfolder,
+      title,
+      url,
+      mediaType,
+      meta,
+      index,
+    });
     try {
       await downloadFile({ url, name: path, mediaType });
       markSaved(imageKey, path, { mode: "local" });
