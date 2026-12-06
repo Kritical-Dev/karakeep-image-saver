@@ -4,7 +4,6 @@ import { test } from "node:test";
 import {
   MIN_IMAGE_SIZE,
   buildImageCandidates,
-  findImageAt,
   isLargeEnough,
 } from "../src/core/targeting.js";
 import { pinterest } from "../src/plugins/pinterest.js";
@@ -19,40 +18,6 @@ function fakeRect(left, top, width, height) {
     height,
   };
 }
-
-test("findImageAt skips ownHost and resolves direct IMG or wrapped IMG under overlay", () => {
-  const host = { tagName: "DIV" };
-  const img = {
-    tagName: "IMG",
-    getBoundingClientRect: () => fakeRect(10, 10, 200, 200),
-  };
-
-  // Direct IMG hit after skipping ownHost.
-  assert.equal(
-    findImageAt(50, 50, host, () => [host, img]),
-    img,
-  );
-
-  // Overlay div covering a link wrapper that contains the IMG.
-  const link = {
-    tagName: "A",
-    querySelectorAll: () => [img],
-  };
-  const overlayDiv = {
-    tagName: "DIV",
-    closest: (selector) => (selector.includes("a") ? link : null),
-  };
-  assert.equal(
-    findImageAt(50, 50, host, () => [overlayDiv]),
-    img,
-  );
-
-  // Pointer outside IMG bounds inside wrapper returns null.
-  assert.equal(
-    findImageAt(500, 500, host, () => [overlayDiv]),
-    null,
-  );
-});
 
 test("isLargeEnough checks max of rendered and intrinsic dimensions on both axes", () => {
   assert.equal(

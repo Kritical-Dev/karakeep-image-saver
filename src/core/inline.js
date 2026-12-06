@@ -4,7 +4,12 @@
  * lightbox, replacing TwitterMediaHarvest's download button placement).
  */
 
-import { isSaved, isSavedForMode } from "./saved.js";
+import {
+  getSavedSnapshot,
+  isSaved,
+  isSavedForMode,
+  isSavedInSnapshot,
+} from "./saved.js";
 import { TITLES, createIcon } from "./ui.js";
 
 export const INLINE_ATTR = "data-karakeep-inline";
@@ -169,6 +174,7 @@ export function createInlineButton({
   shadow.append(style, button);
 
   let state = "idle";
+  let lastLabel = TITLES.idle;
 
   return {
     host,
@@ -179,12 +185,18 @@ export function createInlineButton({
       }
     },
     setState(nextState, message) {
-      state = nextState;
-      button.dataset.state = nextState;
-      button.replaceChildren(createIcon(nextState));
       const label = message || TITLES[nextState];
-      button.title = label;
-      button.setAttribute("aria-label", label);
+      if (nextState === state && label === lastLabel) return;
+      if (nextState !== state) {
+        state = nextState;
+        button.dataset.state = nextState;
+        button.replaceChildren(createIcon(nextState));
+      }
+      if (label !== lastLabel) {
+        lastLabel = label;
+        button.title = label;
+        button.setAttribute("aria-label", label);
+      }
     },
   };
 }
@@ -343,8 +355,7 @@ export class InlineManager {
     }, SCAN_DEBOUNCE_MS);
   }
 
-  getTargetItems(target) {
-    const options = this.getOptions();
+  getTargetItems(target, options = this.getOptions()) {
     if (typeof target.getMediaItems === "function") {
       return target.getMediaItems(options);
     }
@@ -362,6 +373,7 @@ export class InlineManager {
     this.pruneDisconnected();
 
     const options = this.getOptions();
+    const savedSnapshot = getSavedSnapshot();
     const targets = this.plugin.findInlineTargets(document, options);
     const activeContainers = new Set();
 
@@ -372,7 +384,7 @@ export class InlineManager {
         if (existing && existing.control.host.isConnected) {
           existing.target = target;
           if (target.color) existing.control.setColor(target.color);
-          this.syncEntry(existing);
+          this.syncEntry(existing, options, savedSnapshot);
           continue;
         }
 
@@ -388,7 +400,7 @@ export class InlineManager {
         target.container.append(control.host);
         this.mountedByContainer.set(target.container, entry);
         this.entries.add(entry);
-        this.syncEntry(entry);
+        this.syncEntry(entry, options, savedSnapshot);
       } catch (error) {
         console.warn("[karakeep] failed to mount inline button", error);
       }
@@ -406,13 +418,12 @@ export class InlineManager {
     }
   }
 
-  syncEntry(entry) {
+  syncEntry(entry, options = this.getOptions(), savedSnapshot) {
     if (entry.busy) return;
     const state = entry.control.getState();
     if (state === "error") return;
 
-    const options = this.getOptions();
-    const items = this.getTargetItems(entry.target);
+    const items = this.getTargetItems(entry.target, options);
     const allVideos =
       items.length > 0 && items.every((item) => item.type === "video");
     const goesLocal = options.mode === "local" || allVideos;
@@ -426,7 +437,10 @@ export class InlineManager {
         ? "right-click for options"
         : "right-click for list";
 
-    if (areTargetItemsSaved(items, options.mode || "karakeep")) {
+    const checkSaved = savedSnapshot
+      ? (key, mode) => isSavedInSnapshot(savedSnapshot, key, mode)
+      : isSavedForMode;
+    if (areTargetItemsSaved(items, options.mode || "karakeep", checkSaved)) {
       const count = items.length;
       const label =
         count > 1
@@ -447,11 +461,13 @@ export class InlineManager {
 
   syncAll({ resetErrors = false } = {}) {
     this.pruneDisconnected();
+    const options = this.getOptions();
+    const savedSnapshot = getSavedSnapshot();
     for (const entry of this.entries) {
       if (resetErrors && entry.control.getState() === "error") {
         entry.control.setState("idle");
       }
-      this.syncEntry(entry);
+      this.syncEntry(entry, options, savedSnapshot);
     }
   }
 

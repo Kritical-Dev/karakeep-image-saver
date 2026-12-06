@@ -115,3 +115,79 @@ test("InlineManager.onMutations scans immediately before paint on external eleme
     globalThis.document = originalDocument;
   }
 });
+
+test("InlineManager.scan reads saved storage once per pass and skips unchanged button redraws", () => {
+  const originalDocument = globalThis.document;
+  const prevGet = globalThis.GM_getValue;
+  const prevSet = globalThis.GM_setValue;
+  let gmGetCalls = 0;
+  let replaceChildrenCalls = 0;
+
+  globalThis.GM_getValue = (key, fallback) => {
+    gmGetCalls += 1;
+    if (key === "karakeep.saved") {
+      return { "k:1": { at: 1, id: "bm_1" } };
+    }
+    return fallback;
+  };
+  globalThis.GM_setValue = () => {};
+
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      style: { cssText: "", setProperty() {} },
+      isConnected: true,
+      attributes: new Map(),
+      setAttribute(name, value) {
+        this.attributes.set(name, value);
+      },
+      addEventListener() {},
+      append() {},
+      remove() {
+        this.isConnected = false;
+      },
+      replaceChildren() {
+        replaceChildrenCalls += 1;
+      },
+      attachShadow() {
+        return { append() {} };
+      },
+    };
+    return el;
+  };
+  globalThis.document = {
+    createElement: makeEl,
+    createElementNS: (_ns, tag) => makeEl(tag),
+  };
+
+  try {
+    const targets = Array.from({ length: 5 }, (_, idx) => ({
+      container: { append() {} },
+      getMediaItems: () => [{ type: "image", key: `k:${idx + 1}` }],
+    }));
+
+    const manager = new InlineManager({
+      plugin: { findInlineTargets: () => targets },
+      getOptions: () => ({ mode: "karakeep", allowVideos: true }),
+      onActivate() {},
+      onContextMenu() {},
+    });
+
+    manager.scan();
+    // Only 1 GM_getValue call for karakeep.saved across all 5 targets!
+    assert.equal(gmGetCalls, 1);
+    const drawsAfterFirstScan = replaceChildrenCalls;
+
+    // Second unchanged scan still reads saved once and performs 0 icon redraws.
+    manager.scan();
+    assert.equal(gmGetCalls, 2);
+    assert.equal(replaceChildrenCalls, drawsAfterFirstScan);
+  } finally {
+    globalThis.document = originalDocument;
+    if (prevGet === undefined) delete globalThis.GM_getValue;
+    else globalThis.GM_getValue = prevGet;
+    if (prevSet === undefined) delete globalThis.GM_setValue;
+    else globalThis.GM_setValue = prevSet;
+  }
+});
