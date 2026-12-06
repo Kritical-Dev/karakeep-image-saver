@@ -356,6 +356,31 @@ function deriveFallbackVideoId(article, videoNode, directUrls) {
   return null;
 }
 
+function collectVideoReactCandidates(videoNode) {
+  const candidates = [];
+  const seen = new Set();
+  const add = (node) => {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    candidates.push(node);
+  };
+  if (typeof videoNode?.querySelectorAll === "function") {
+    for (const el of videoNode.querySelectorAll(
+      'video, [data-testid="videoPlayer"], [data-testid="videoComponent"]',
+    )) {
+      add(el);
+    }
+  }
+  add(videoNode);
+  return candidates;
+}
+
+function extractIsoDateFromScope(scope) {
+  const raw =
+    scope?.querySelector?.("time[datetime]")?.getAttribute?.("datetime") || "";
+  return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : undefined;
+}
+
 function buildArticleVideoItems(article, permalink) {
   const ownStatus = permalink?.statusId;
   const videoNodes = findOwnVideoNodes(article, ownStatus);
@@ -365,6 +390,13 @@ function buildArticleVideoItems(article, permalink) {
   const sourceUrl =
     permalink?.canonicalUrl ||
     (typeof location !== "undefined" ? location.href : "");
+  const meta = {
+    site: "x",
+    collection: permalink?.handle,
+    author: permalink?.handle,
+    id: ownStatus,
+    date: extractIsoDateFromScope(article),
+  };
 
   // 1. Direct <video> / <source> URL (Twitter animated GIFs).
   const directUrls = collectDirectVideoUrls(article, article, ownStatus);
@@ -380,6 +412,7 @@ function buildArticleVideoItems(article, permalink) {
       candidates: [url],
       title,
       sourceUrl,
+      meta,
     }));
   }
 
@@ -406,8 +439,10 @@ function buildArticleVideoItems(article, permalink) {
       const freshDirect = collectDirectVideoUrls(article, article, ownStatus);
       if (freshDirect[idx]) return [freshDirect[idx]];
 
-      const fromNode = extractVideosFromReactTree(videoNode);
-      if (fromNode.length > 0) return fromNode;
+      for (const candidateNode of collectVideoReactCandidates(videoNode)) {
+        const fromNode = extractVideosFromReactTree(candidateNode);
+        if (fromNode.length > 0) return fromNode;
+      }
 
       if (idx === 0) {
         const fromArticle = extractVideosFromReactTree(article);
@@ -421,6 +456,7 @@ function buildArticleVideoItems(article, permalink) {
     },
     title,
     sourceUrl,
+    meta,
   }));
 }
 
@@ -429,6 +465,7 @@ function collectArticleMediaItems(article, { allowVideos = true } = {}) {
   const sourceUrl =
     permalink?.canonicalUrl ||
     (typeof location !== "undefined" ? location.href : "");
+  const date = extractIsoDateFromScope(article);
   const items = [];
 
   for (const img of collectArticleImages(article)) {
@@ -439,6 +476,13 @@ function collectArticleMediaItems(article, { allowVideos = true } = {}) {
       candidates: twimgImageCandidates(src),
       title: getArticleTitle(article, img.alt, permalink),
       sourceUrl,
+      meta: {
+        site: "x",
+        collection: permalink?.handle,
+        author: permalink?.handle,
+        id: permalink?.statusId,
+        date,
+      },
     });
   }
 
@@ -498,6 +542,12 @@ function collectModalMediaItems(modal) {
       candidates: twimgImageCandidates(src),
       title: getArticleTitle(null, img.alt, permalink),
       sourceUrl,
+      meta: {
+        site: "x",
+        collection: permalink?.handle,
+        author: permalink?.handle,
+        id: permalink?.statusId,
+      },
     };
   });
 }

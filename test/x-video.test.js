@@ -312,3 +312,134 @@ test("multi-video X tweets emit one item per player and include statusId in capt
     "https://video.twimg.com/ext_tw_video/2/second.mp4",
   ]);
 });
+
+test("extractVideosFromReactTree never invokes page Array methods or iterators on Firefox wrappedJSObject arrays", () => {
+  // Simulate Firefox Xray / compartment boundary: page-realm arrays reject
+  // sandbox callbacks passed to `.map`/`.filter`/`.sort` and symbol iteration.
+  const makeCrossCompartmentArray = (items) =>
+    new Proxy(items, {
+      get(target, prop, receiver) {
+        if (
+          prop === "map" ||
+          prop === "filter" ||
+          prop === "forEach" ||
+          prop === "sort" ||
+          prop === "slice" ||
+          prop === Symbol.iterator
+        ) {
+          throw new Error("Permission denied to access object");
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+  const variants = makeCrossCompartmentArray([
+    {
+      bitrate: 832000,
+      content_type: 'video/mp4; codecs="avc1.4D401E"',
+      url: "https://video.twimg.com/ext_tw_video/42/480.mp4",
+    },
+    {
+      bitrate: 2176000,
+      content_type: "video/mp4",
+      url: "https://video.twimg.com/ext_tw_video/42/1080.mp4",
+    },
+  ]);
+
+  const parentFiber = {
+    memoizedProps: {
+      style: makeCrossCompartmentArray([{ display: "flex" }]),
+      quoted_status_result: {
+        variants: makeCrossCompartmentArray([
+          {
+            bitrate: 9999999,
+            content_type: "video/mp4",
+            url: "https://video.twimg.com/ext_tw_video/99/quoted.mp4",
+          },
+        ]),
+      },
+      source: { variants },
+    },
+    return: null,
+  };
+
+  // React 18 attaches BOTH __reactProps$ (often first) and __reactFiber$.
+  const xrayNode = {
+    wrappedJSObject: {
+      __reactProps$abc: {
+        className: "player",
+        style: makeCrossCompartmentArray([{ width: "100%" }]),
+      },
+      __reactFiber$abc: {
+        memoizedProps: { className: "player" },
+        return: parentFiber,
+      },
+    },
+  };
+
+  assert.deepEqual(extractVideosFromReactTree(xrayNode), [
+    "https://video.twimg.com/ext_tw_video/42/1080.mp4",
+    "https://video.twimg.com/ext_tw_video/42/480.mp4",
+  ]);
+});
+
+test("extractVideosFromReactTree inspects React hook memoizedState and x plugin checks nested <video> players", async () => {
+  const actionBar = {
+    closest: () => null,
+    querySelector: (sel) => (sel.includes("like") ? {} : null),
+  };
+  const timeEl = {
+    closest: (sel) =>
+      sel === "a[href*='/status/']"
+        ? { closest: () => null, getAttribute: () => "/alice/status/77777" }
+        : null,
+  };
+  const innerVideo = {
+    __reactProps$v: { controls: true },
+    __reactFiber$v: {
+      memoizedProps: {},
+      memoizedState: {
+        memoizedState: null,
+        next: {
+          memoizedState: {
+            tracks: [
+              {
+                bitrate: 1920000,
+                type: "video/mp4",
+                src: "https://video.twimg.com/ext_tw_video/77777/hook.mp4",
+              },
+            ],
+          },
+          next: null,
+        },
+      },
+      return: null,
+    },
+  };
+  const outerVideoComponent = {
+    closest: () => null,
+    contains: (node) => node === innerVideo,
+    querySelectorAll: (sel) => (sel.includes("video") ? [innerVideo] : []),
+  };
+  const article = {
+    contains: () => true,
+    querySelectorAll: (sel) => {
+      if (sel === "time") return [timeEl];
+      if (sel === 'div[role="group"]') return [actionBar];
+      if (sel.includes("video")) return [outerVideoComponent];
+      return [];
+    },
+  };
+  const fakeDoc = {
+    querySelectorAll: (sel) =>
+      sel === 'article[data-testid="tweet"]' ? [article] : [],
+  };
+
+  const targets = x.findInlineTargets(fakeDoc);
+  assert.equal(targets.length, 1);
+  const items = targets[0].getMediaItems();
+  assert.equal(items.length, 1);
+  assert.deepEqual(await items[0].resolveCandidates(), [
+    "https://video.twimg.com/ext_tw_video/77777/hook.mp4",
+  ]);
+});
