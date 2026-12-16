@@ -1,228 +1,170 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
+import assert from "node:assert/strict";
 
-import {
-  buildDownloadPath,
-  gmDownloadOnce,
-  inferExtensionFromUrl,
-  performLocalSave,
-} from "../src/core/download.js";
-import { SaveError } from "../src/core/http.js";
-import { SAVED_KEY } from "../src/core/saved.js";
-
-function withGmStore(run) {
-  const store = new Map();
-  const prevGet = globalThis.GM_getValue;
-  const prevSet = globalThis.GM_setValue;
-  globalThis.GM_getValue = (k, fb) => (store.has(k) ? store.get(k) : fb);
-  globalThis.GM_setValue = (k, v) => store.set(k, v);
-  return Promise.resolve()
-    .then(() => run(store))
-    .finally(() => {
-      if (prevGet === undefined) delete globalThis.GM_getValue;
-      else globalThis.GM_getValue = prevGet;
-      if (prevSet === undefined) delete globalThis.GM_setValue;
-      else globalThis.GM_setValue = prevSet;
-    });
-}
-
-test("inferExtensionFromUrl detects query format, path extension, and video mp4", () => {
-  assert.equal(
-    inferExtensionFromUrl(
-      "https://pbs.twimg.com/media/AbCd?format=png&name=orig",
-      "image",
-    ),
-    ".png",
-  );
-  assert.equal(
-    inferExtensionFromUrl("https://i.pinimg.com/originals/a/b/c.webp", "image"),
-    ".webp",
-  );
-  assert.equal(
-    inferExtensionFromUrl(
-      "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/abc.mp4?tag=12",
-      "video",
-    ),
-    ".mp4",
-  );
-  assert.equal(
-    inferExtensionFromUrl("https://media.redgifs.com/Clip.webm", "video"),
-    ".webm",
-  );
-  assert.equal(
-    inferExtensionFromUrl("https://i.pinimg.com/originals/a/b/noext", "image"),
-    ".jpg",
-  );
-});
-
-test("buildDownloadPath combines sanitized subfolder and slugified filename", () => {
-  assert.equal(
-    buildDownloadPath({
-      folder: "../media/x/",
-      title: "Cool Sunset 2026!",
-      url: "https://pbs.twimg.com/media/AbCd?format=png&name=orig",
-      mediaType: "image",
-    }),
-    "media/x/cool-sunset-2026.png",
-  );
-  assert.equal(
-    buildDownloadPath({
-      folder: "x",
-      title: "My Clip",
-      url: "https://video.twimg.com/ext_tw_video/1/vid.mp4",
-      mediaType: "video",
-    }),
-    "x/my-clip.mp4",
-  );
-  assert.equal(
-    buildDownloadPath({
-      folder: "",
-      title: "!!!",
-      url: "https://video.twimg.com/ext_tw_video/1/vid.mp4",
-      mediaType: "video",
-    }),
-    "video.mp4",
-  );
-});
-
-test("gmDownloadOnce fails closed when GM_download is unavailable", async () => {
-  const prev = globalThis.GM_download;
-  delete globalThis.GM_download;
-  try {
-    await assert.rejects(
-      () =>
-        gmDownloadOnce({
-          url: "https://i.pinimg.com/originals/a/b/c.jpg",
-          name: "pinterest/test.jpg",
-          mediaType: "image",
-        }),
-      (err) => err instanceof SaveError && err.code === "grant_missing",
-    );
-  } finally {
-    if (prev !== undefined) globalThis.GM_download = prev;
-  }
-});
-
-test("performLocalSave falls back on retryable download failure and marks saved", async () => {
-  await withGmStore(async (store) => {
-    const tried = [];
-    const result = await performLocalSave({
-      candidates: [
-        "https://pbs.twimg.com/media/AbCd?format=jpg&name=orig",
-        "https://pbs.twimg.com/media/AbCd?format=jpg&name=large",
-      ],
-      imageKey: "x:media/AbCd",
-      title: "Nice Photo",
-      folder: "x",
-      mediaType: "image",
-      downloadFile: async ({ url, name }) => {
-        tried.push({ url, name });
-        if (url.includes("name=orig")) {
-          throw new SaveError("network", "404", "", true);
-        }
+const sender = {
+  url: "https://www.reddit.com/r/Warframe/",
+  tab: { id: 1 },
+  frameId: 0,
+};
+const url = "https://i.redd.it/picture.png";
+const post = {
+  site: "reddit",
+  title: "Picture",
+  id: "abc",
+  items: [{ kind: "image", urls: [url] }],
+};
+let send, changed, lookup, probes, downloads, db;
+const settings = { folders: { reddit: "Art" } };
+globalThis.browser = {
+  runtime: {
+    onMessage: {
+      addListener: (fn) => {
+        send = fn;
       },
-    });
-
-    assert.equal(result.ok, true);
-    assert.equal(result.path, "x/nice-photo.jpg");
-    assert.equal(tried.length, 2);
-    assert.equal(
-      store.get(SAVED_KEY)["x:media/AbCd"].localPath,
-      "x/nice-photo.jpg",
-    );
-  });
-});
-
-test("buildDownloadPath preserves multi-photo suffixes even on >80-char captions", () => {
-  const longCaption =
-    "This is a very long tweet caption that easily exceeds eighty characters in length when slugified";
-  const path1 = buildDownloadPath({
-    folder: "x",
-    title: `${longCaption} (1/3)`,
-    url: "https://pbs.twimg.com/media/AbCd?format=jpg&name=orig",
-    mediaType: "image",
-  });
-  const path2 = buildDownloadPath({
-    folder: "x",
-    title: `${longCaption} (2/3)`,
-    url: "https://pbs.twimg.com/media/EfGh?format=jpg&name=orig",
-    mediaType: "image",
-  });
-
-  assert.notEqual(path1, path2);
-  assert.match(path1, /^x\/.+-1-of-3\.jpg$/);
-  assert.match(path2, /^x\/.+-2-of-3\.jpg$/);
-  assert.ok(path1.slice("x/".length, -".jpg".length).length <= 80);
-});
-
-test("buildDownloadPath renders folder templates, filename templates, and gallery subfolders without double indexing", () => {
-  const pathWithIndex = buildDownloadPath({
-    folder: "reddit/{collection}",
-    filenameTemplate: "{author}-{date}-{title}-{index}",
-    gallerySubfolder: "Mountain Set",
-    title: "Mountain Set (1/3)",
-    url: "https://i.redd.it/abc123.png",
-    mediaType: "image",
-    meta: {
-      site: "reddit",
-      collection: "EarthPorn",
-      author: "alice",
-      date: "2026-12-05",
-      id: "abc123",
     },
-    index: 1,
-  });
-  assert.equal(
-    pathWithIndex,
-    "reddit/EarthPorn/mountain-set/alice-2026-12-05-mountain-set-1.png",
-  );
-
-  // Without `{index}` in filenameTemplate, disambiguated title keeps files distinct,
-  // while `{title}` in folder still groups all slides into one folder.
-  const noIndex1 = buildDownloadPath({
-    folder: "reddit/{title}",
-    filenameTemplate: "{author}-{title}",
-    title: "Mountain Set (1/3)",
-    url: "https://i.redd.it/a.png",
-    mediaType: "image",
-    meta: { author: "alice" },
-    index: 1,
-  });
-  const noIndex2 = buildDownloadPath({
-    folder: "reddit/{title}",
-    filenameTemplate: "{author}-{title}",
-    title: "Mountain Set (2/3)",
-    url: "https://i.redd.it/b.png",
-    mediaType: "image",
-    meta: { author: "alice" },
-    index: 2,
-  });
-  assert.equal(noIndex1, "reddit/mountain-set/alice-mountain-set-1-3.png");
-  assert.equal(noIndex2, "reddit/mountain-set/alice-mountain-set-2-3.png");
-});
-
-test("gmDownloadOnce watchdog rejects when GM_download never fires a callback", async () => {
-  const prev = globalThis.GM_download;
-  let aborted = false;
-  globalThis.GM_download = () => ({
-    abort() {
-      aborted = true;
+  },
+  downloads: {
+    onChanged: {
+      addListener: (fn) => {
+        changed = fn;
+      },
     },
-  });
-  try {
-    await assert.rejects(
-      () =>
-        gmDownloadOnce({
-          url: "https://video.twimg.com/ext_tw_video/1/vid.mp4",
-          name: "x/clip.mp4",
-          mediaType: "video",
-          timeoutMs: 10,
-        }),
-      (err) => err instanceof SaveError && err.code === "network",
-    );
-    assert.equal(aborted, true);
-  } finally {
-    if (prev === undefined) delete globalThis.GM_download;
-    else globalThis.GM_download = prev;
+    onErased: { addListener() {} },
+    async download(options) {
+      downloads.push(options);
+      return downloads.length;
+    },
+    async search({ id }) {
+      return [{ id, state: lookup }];
+    },
+  },
+  storage: {
+    local: {
+      get: async (key) => ({ [key]: db[key] }),
+      set: async (values) => Object.assign(db, values),
+    },
+  },
+};
+await import("../src/background.js");
+test.beforeEach(() => {
+  lookup = "complete";
+  probes = [];
+  downloads = [];
+  db = { ...settings };
+  globalThis.fetch = async (url, options) => {
+    probes.push(url);
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    return new Response(null, { headers: { "content-type": "image/png" } });
+  };
+});
+const run = (p = post, source = sender, force = false) =>
+  send({ type: "download", post: p, force }, source);
+test("the background rejects cross-site, subframe and forged media requests", async () => {
+  for (const source of [
+    { ...sender, frameId: 1 },
+    { ...sender, url: "https://x.com/" },
+    { ...sender, tab: null },
+  ]) {
+    assert.ok((await run(post, source)).error);
   }
+  assert.ok(
+    (
+      await run({
+        ...post,
+        items: [{ kind: "image", urls: ["https://bad.example/x.jpg"] }],
+      })
+    ).error,
+  );
+  assert.equal(probes.length, 0);
+  assert.equal(downloads.length, 0);
+});
+test("only completed files enter duplicate history, with explicit re-download", async () => {
+  assert.equal((await run()).saved, 1);
+  assert.deepEqual(downloads, [
+    {
+      url,
+      filename: "Art/Picture - abc.png",
+      conflictAction: "uniquify",
+      saveAs: false,
+    },
+  ]);
+  assert.equal((await run()).skipped, 1);
+  assert.equal(downloads.length, 1);
+  assert.equal((await run(post, sender, true)).saved, 1);
+  assert.equal(downloads.length, 2);
+  assert.equal(db.recent.length, 1);
+  assert.equal(db.recent[0].includes("picture"), false);
+});
+test("concurrent requests share one in-flight download and await Firefox", async () => {
+  lookup = "in_progress";
+  const both = Promise.all([run(), run()]);
+  while (!downloads.length)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(db.recent, undefined);
+  changed({ id: 1, state: { current: "complete" } });
+  await both;
+  assert.equal(downloads.length, 1);
+  assert.equal(db.recent.length, 1);
+});
+test("interrupted files can be retried", async () => {
+  lookup = "interrupted";
+  assert.equal((await run()).failed, 1);
+  assert.equal(db.recent, undefined);
+  lookup = "complete";
+  assert.equal((await run()).saved, 1);
+});
+test("HTML returned for an original falls back to the preview", async () => {
+  const preview = "https://preview.redd.it/picture.png?width=640";
+  globalThis.fetch = async (src) =>
+    new Response(null, {
+      headers: { "content-type": src === preview ? "image/png" : "text/html" },
+    });
+  const response = await run({
+    ...post,
+    items: [{ kind: "image", urls: [preview] }],
+  });
+  assert.equal(response.saved, 1);
+  assert.equal(downloads[0].url, preview);
+});
+
+test("Pinterest tries the original first and saves the next available size on failure", async () => {
+  const source = "https://i.pinimg.com/236x/aa/bb/cc/test.jpg";
+  globalThis.fetch = async (src) => {
+    probes.push(src);
+    return new Response(null, {
+      status: src.includes("originals") ? 404 : 206,
+      headers: { "content-type": "image/jpeg" },
+    });
+  };
+  const response = await run(
+    {
+      site: "pinterest",
+      title: "A pin",
+      id: "42",
+      items: [{ kind: "image", urls: [source] }],
+    },
+    { ...sender, url: "https://www.pinterest.com/pin/42/" },
+  );
+  assert.equal(response.saved, 1);
+  assert.deepEqual(probes, [
+    source.replace("236x", "originals"),
+    source.replace("236x", "1200x"),
+  ]);
+  assert.equal(downloads[0].filename, "pinterest/A pin - 42.jpg");
+});
+test("one failed gallery slide does not prevent later downloads", async () => {
+  const items = [
+    { kind: "image", urls: ["https://i.redd.it/bad.png"] },
+    ...post.items,
+  ];
+  globalThis.fetch = async (src) =>
+    new Response(null, {
+      status: src === url ? 200 : 403,
+      headers: { "content-type": "image/png" },
+    });
+  const result = await run({ ...post, items });
+  assert.equal(result.saved, 1);
+  assert.equal(result.failed, 1);
+  assert.equal(downloads[0].filename, "Art/Picture - abc-02.png");
 });

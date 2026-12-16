@@ -1,24 +1,20 @@
 {
-  "name": "karakeep-image-saver",
-  "version": "0.14.1",
+  "name": "social-downloads-firefox",
+  "version": "1.0.0",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "description": "Userscript that saves images and videos from supported sites to Karakeep or local folders with one click.",
-  "homepage": "https://github.com/Kritical-Dev/karakeep-image-saver",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Kritical-Dev/karakeep-image-saver.git"
-  },
+  "description": "Local media downloads for Firefox",
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
     "test": "node --test test/*.test.js",
     "test:coverage": "node --test --experimental-test-coverage test/*.test.js",
-    "lint": "oxlint src test build.mjs",
-    "format": "oxfmt src test build.mjs",
-    "format:check": "oxfmt --check src test build.mjs",
-    "verify": "npm run lint && npm run format:check && npm test && npm run check"
+    "lint": "oxlint src test tools build.mjs",
+    "format": "oxfmt src test tools build.mjs",
+    "format:check": "oxfmt --check src test tools build.mjs",
+    "verify": "npm run lint && npm run format:check && npm test && npm run build && npm run check",
+    "test:firefox": "npm run build && node tools/firefox-smoke.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

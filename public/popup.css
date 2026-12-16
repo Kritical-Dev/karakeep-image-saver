@@ -1,0 +1,35 @@
+:root{font:14px/1.45 system-ui,sans-serif;color:#16332e;background:#f5f8f5;--paper:white;--border:#dbe4df;--hint:#52655f;--accent:#11634f;--soft:#dcf1e6}
+*{box-sizing:border-box}
+body{width:356px;margin:0}
+header,#summary,.entry,#change{display:flex;align-items:center;gap:11px}
+header,details{padding:16px 18px;background:var(--paper)}
+header{border-bottom:1px solid var(--border)}
+h1,h2,p{margin:0}
+h1{font-size:16px;letter-spacing:-.45px}
+h2{font-size:14px;font-weight:650}
+#site,.caption,p,label{color:var(--hint);font-size:12px}
+main{padding:16px 18px}
+#count{background:var(--soft);color:var(--accent);padding:1px 8px;border-radius:12px;font-size:12px;font-weight:700}
+#posts{max-height:239px;overflow:auto;margin:10px 0}
+.entry{padding:10px;background:var(--paper);border-radius:10px;border:1px solid var(--border);margin-bottom:6px}
+.entry:last-child{margin:0}
+.entry div{min-width:0}
+.title{font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+button,summary,select{cursor:pointer}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--border);background:var(--paper);border-radius:8px;padding:7px 10px}
+button{display:flex;justify-content:center;align-items:center;flex:none;font-weight:600;font-size:13px;color:var(--accent)}
+.entry button,#refresh{margin-left:auto;padding:8px;border:0;background:var(--soft)}
+#refresh{background:transparent}
+button:enabled:hover,#refresh:hover{filter:brightness(.92);outline:1px solid var(--accent)}
+button:disabled{cursor:default;opacity:.55}
+#all{width:100%;background:#11634f;color:white;border:none;padding:11px}
+svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;fill:none}
+p:not(:empty){margin:10px 0}
+details{border-top:1px solid var(--border);font-size:13px}
+summary{font-weight:580}
+label{display:block;margin:12px 0 4px}
+select,input{width:100%;min-width:0}
+#forget{font-size:12px}
+@media(prefers-color-scheme:dark){
+ :root{color-scheme:dark;color:#eff8f4;background:#111a18;--paper:#1c2926;--border:#34433f;--hint:#b0c2bb;--accent:#adeacf;--soft:#25473e}
+}
