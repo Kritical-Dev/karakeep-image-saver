@@ -111,7 +111,7 @@ export const networks = {
   truthsocial: {
     name: "Truth Social",
     domains: ["truthsocial.com"],
-    cdns: ["*.truthsocial.com"],
+    cdns: ["*.truthsocial.com", "*.cdn.rumble.cloud"],
     ...status,
     post: "article, .status, .detailed-status, [data-testid=status]",
     media: 'img[src*="media_attachments/"], video',
@@ -147,7 +147,8 @@ export const networks = {
       "i.imgur.com",
     ],
     post: ".post-listing, article",
-    row: ".post-actions, .post-bottom-line",
+    row: ".post-actions, .post-bottom-line, .d-flex.text-muted:has(a[href*='/post/'])",
+    thumbnail: 'button.thumbnail img[src*="/pictrs/image/"]',
     caption: ".post-title, h1, h5",
   },
   vk: {
@@ -190,7 +191,8 @@ export const networks = {
     cdns: ["*.staticflickr.com"],
     post: ".photo-list-photo-view, .photo-well-view, .photo-page-view",
     media: ".photo-list-photo-container img, img.main-photo, video",
-    row: ".photo-engagement-view .engagement, .interaction-bar",
+    // The photostream's .interaction-bar is invisible until hover.
+    row: ".photo-engagement-view .engagement",
   },
   "500px": {
     name: "500px",
@@ -236,6 +238,7 @@ export const networks = {
     cdns: ["images.unsplash.com"],
     post: "figure, article, [data-testid=photo-page-photo]",
     media: 'img[src*="images.unsplash.com/photo-"]',
+    row: '[class*="leftActions-"]',
     standalone: true,
   },
   pexels: {

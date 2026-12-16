@@ -1,5 +1,12 @@
 # Social Downloads
 
+## 1.1.1 — 2026-12-16
+
+- Match nearby action icons’ size and color on feeds such as Bluesky and YouTube.
+- Restore missing controls on Tenor, DeviantArt, Imgur, Pexels, Telegram and Lemmy. Use the visible photo tile on Flickr and the action row on narrow Unsplash pages.
+- Allow direct Truth Social MP4 clips from video paths on `*.cdn.rumble.cloud`. This adds a media host permission.
+- Check all 30 modules in Firefox at two widths, including hit testing and icon restoration after a page redraw.
+
 ## 1.1.0 — 2026-12-16
 
 - Added 26 site modules, bringing the total to 30. Each has a folder setting and participates in visible-post downloads.

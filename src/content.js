@@ -122,6 +122,15 @@ function scan() {
       if (entry.host.slot !== (target.slot || ""))
         entry.host.slot = target.slot || "";
     }
+    if (entry.host && networks[site]) {
+      const { appearance } = target;
+      const style = entry.button.style;
+      style.setProperty("--action-color", appearance?.color || "");
+      style.setProperty(
+        "--action-size",
+        appearance ? appearance.size + "px" : "",
+      );
+    }
   }
   for (const [owner, entry] of entries) {
     if (!current.has(owner)) {

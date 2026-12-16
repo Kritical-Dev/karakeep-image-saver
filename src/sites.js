@@ -94,6 +94,8 @@ export function kindOf(site, value) {
   if (site === "x" && host === "pbs.twimg.com" && !path.startsWith("/media/"))
     return;
   if (site === "discord" && !/^\/attachments\/\d+\/\d+\//.test(path)) return;
+  if (site === "truthsocial" && host.endsWith(".cdn.rumble.cloud"))
+    return /^\/video\/.+\.mp4$/i.test(path) ? "video" : undefined;
   if (/\.(?:m3u8|mpd|m4s|ts)$/i.test(path)) return;
   if (site === "bluesky" && host === "cdn.bsky.app")
     return /^\/img\/feed_(?:thumbnail|fullsize)\/plain\/did:[\w.:%-]+\/[\w-]+(?:@(?:jpeg|png|webp|gif))?$/.test(
@@ -103,7 +105,7 @@ export function kindOf(site, value) {
       : undefined;
   if (site === "linkedin") {
     if (
-      /^\/dms\/image\//.test(path) &&
+      path.startsWith("/dms/image/") &&
       !/profile|logo|cover|avatar/i.test(path)
     )
       return "image";

@@ -45,11 +45,34 @@ function controls(owner, layout) {
   return null;
 }
 
-// Never change the page's positioning rules. Only use an existing containing
-// block that hugs this media tile. Otherwise leave the post in the popup.
-function tile(owner, media) {
+// In several feeds the surrounding text is brighter than the action icons.
+// Sample a neighboring glyph each scan so a theme or density change follows
+// the site. Avoid copying an active Like or Bookmark color.
+function actionAppearance(row) {
+  const icons = row.querySelectorAll("button svg, [role=button] svg");
+  for (let i = icons.length - 1; i >= 0; --i) {
+    const peer = icons[i];
+    if (
+      peer.closest(
+        '[aria-pressed="true"],[aria-disabled="true"],button:disabled',
+      )
+    )
+      continue;
+    const { width, height } = peer.getBoundingClientRect();
+    if (width < 14 || width > 26 || height < 14 || height > 26) continue;
+    const color = getComputedStyle(peer).color;
+    return { color, size: Math.round(Math.min(width, height)) };
+  }
+}
+
+// Use the tile's existing position context. Tenor and DeviantArt put it
+// outside the post link. Imgur includes a caption below the image.
+function tile(owner, media, gallery) {
   const box = media.getBoundingClientRect();
-  if (box.width < 120 || box.height < 90) return null;
+  if (box.width < 72 || box.height < 64) return null;
+  // Telegram's photo is a background on the positioned link itself.
+  if (media.localName === "a" && getComputedStyle(media).position !== "static")
+    return media;
   // Use the outer matching wrapper so a sibling play overlay or card link
   // cannot cover the button inside the image's stacking context.
   let container = null;
@@ -58,17 +81,29 @@ function tile(owner, media) {
     parent && parent !== document.body;
     parent = parent.offsetParent
   ) {
-    if (!owner.contains(parent) && parent !== owner.parentElement) break;
+    const outside = !owner.contains(parent);
     const bounds = parent.getBoundingClientRect();
-    if (
+    const sameOrigin =
       Math.abs(box.left - bounds.left) < 6 &&
-      Math.abs(box.top - bounds.top) < 6 &&
-      Math.abs(box.width - bounds.width) < 12 &&
-      Math.abs(box.height - bounds.height) < 12 &&
+      Math.abs(box.top - bounds.top) < 6;
+    const sameWidth = Math.abs(box.width - bounds.width) < 12;
+    const sameHeight = Math.abs(box.height - bounds.height) < 12;
+    const caption =
+      !outside &&
+      bounds.height > box.height &&
+      bounds.height - box.height <= 120;
+    const collage =
+      gallery &&
+      parent === owner &&
+      bounds.width <= box.width * 3 &&
+      bounds.height <= box.height * 3;
+    if (
+      sameOrigin &&
+      ((sameWidth && (sameHeight || caption)) || collage) &&
       !parent.closest("button, [role=button]")
     )
       container = parent;
-    if (parent === owner || parent === owner.parentElement) break;
+    if (outside || parent === owner) break;
   }
   return container;
 }
@@ -87,14 +122,15 @@ function asset(site, node, layout) {
     )?.[1];
     return item(site, "image", [src]);
   }
-  if (
-    node.localName !== "img" ||
-    Math.max(
-      node.width || node.naturalWidth,
-      node.height || node.naturalHeight,
-    ) < 120
-  )
-    return;
+  if (node.localName !== "img") return;
+  const size = Math.max(
+    node.width || node.naturalWidth,
+    node.height || node.naturalHeight,
+  );
+  if (layout.thumbnail && node.matches(layout.thumbnail)) {
+    // Lemmy renders two copies for different breakpoints.
+    if (!node.getClientRects().length) return;
+  } else if (size < 120) return;
   return imageItem(site, node);
 }
 
@@ -136,13 +172,14 @@ export function networkPosts(site, root = document) {
           ? "Video"
           : "Image";
     const row = controls(owner, layout);
-    const corner = !row && tile(owner, media);
+    const corner = !row && tile(owner, media, data.items.length > 1);
     result.push({
       owner,
       media,
       data,
       container: row || corner,
       corner: Boolean(corner),
+      appearance: row && actionAppearance(row),
       read: () => data,
     });
   }

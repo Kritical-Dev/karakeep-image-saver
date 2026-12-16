@@ -9,7 +9,7 @@ no userscript manager, server, API key or external conversion program.
 1. Use desktop Firefox 142 or later. Disable the previous userscript if it
    is still installed so that you see only the extension’s controls.
 2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.1.0.xpi` or the generated
+   Add-on**. Select `dist/social-downloads-1.1.1.xpi` or the generated
    `dist/firefox/manifest.json`.
 3. Reload any tabs that were already open. If prompted, grant site access
    for the sites you use. Open Firefox’s Extensions menu and pin
@@ -110,8 +110,10 @@ For an optional live check, install Firefox and put Mozilla’s
 [geckodriver](https://github.com/mozilla/geckodriver/releases) on PATH or
 set the `GECKODRIVER` environment variable. Run `npm run test:firefox`.
 This launches a temporary profile and checks X action-bar alignment and the
-download click area on a local test page. It exercises the 26 additional
-modules against local post examples with downloads intercepted, then visits the public
+download click area on a local test page. It checks all 30 modules against
+local examples at 620 and 320 pixels in light and dark layouts. The checks
+cover visibility, hit testing, alignment, restoration after removal and
+intercepted save messages. The test then visits the public
 [Warframe regression post](https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/),
 checks alignment and spacing beside the vote button, removes the download
 control, and clicks it once the extension restores it. The

@@ -28,6 +28,14 @@ test("every new network has a fixture, folder name, host permission and working 
     );
   }
 });
+test("Truth Social accepts only direct MP4s from Rumble video paths", () => {
+  const base = "https://hugh.cdn.rumble.cloud";
+  const clip = base + "/video/path/clip.mp4?token=abcd";
+  assert.equal(kindOf("truthsocial", clip), "video");
+  assert.equal(kindOf("truthsocial", base + "/ads/clip.mp4"), undefined);
+  assert.equal(kindOf("truthsocial", base + "/video/clip.jpg"), undefined);
+  assert.equal(kindOf("mastodon", clip), undefined);
+});
 test("full-size variants retain working previews and signed attachment queries", () => {
   const sky = "https://" + fixtures.bluesky[1];
   assert.deepEqual(variants("bluesky", sky), [

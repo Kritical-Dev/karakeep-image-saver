@@ -167,6 +167,14 @@ button:disabled {
 :host([data-feed-action]) button {
   --size: 30px;
   --icon: 18px;
+  color: var(--action-color, inherit);
+}
+:host([data-feed-action]:not([data-corner])) svg {
+  width: var(--action-size, var(--icon));
+  height: var(--action-size, var(--icon));
+}
+:host([data-social-download="bluesky"]) button {
+  --size: 28px;
 }
 :host([data-social-download="bluesky"]) button:enabled:hover {
   color: #1686f3;
@@ -177,6 +185,17 @@ button:disabled {
 :host([data-social-download="threads"]) button {
   --size: 36px;
   --icon: 21px;
+}
+/* The narrow photo view uses outlined Bookmark and Collection buttons. */
+:host([data-social-download="unsplash"]:not([data-corner])) {
+  margin-inline-start: 10px;
+}
+:host([data-social-download="unsplash"]:not([data-corner])) button {
+  width: 40px;
+  height: 32px;
+  border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
+  border-radius: 8px;
+  box-shadow: 0 1px 1px rgb(0 0 0 / 8%);
 }
 /* A few gallery sites stretch every child of a tile to the tile's size. */
 :host([data-feed-action][data-corner]) {
