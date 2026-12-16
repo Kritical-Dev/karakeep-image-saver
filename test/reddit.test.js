@@ -524,6 +524,37 @@ test("reddit.observeNativeSave syncs Shreddit and Old Reddit Save clicks to list
     });
     assert.equal(events.length, 1);
 
+    const attributes = {
+      "data-fullname": "t3_old42",
+      "data-subreddit": "pics",
+      "data-author": "photographer",
+      "data-url": "https://v.redd.it/clip",
+    };
+    const oldPhoto = {
+      ...photo,
+      currentSrc: "https://i.redd.it/old42.png",
+      closest: (selector) => (selector === ".thing.link" ? thing : null),
+    };
+    const thing = {
+      getAttribute: (name) => attributes[name],
+      querySelectorAll: (selector) =>
+        selector === ".expando img" ? [oldPhoto] : [],
+    };
+    const link = {
+      nodeType: 1,
+      textContent: "save",
+      closest: (selector) =>
+        selector === ".link-save-button a" ? link : thing,
+    };
+    clickHandler({ button: 0, target: link });
+    assert.equal(events.length, 1, "skip the video's poster");
+    attributes["data-url"] = oldPhoto.currentSrc;
+    clickHandler({ button: 0, target: link });
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[1].images, [oldPhoto]);
+    assert.equal(reddit.getItemMeta(oldPhoto).collection, "pics");
+    assert.equal(reddit.getItemMeta(oldPhoto).author, "photographer");
+
     stop();
   } finally {
     globalThis.document = originalDocument;
@@ -688,4 +719,181 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
   assert.equal(concurrentTokens, 2);
 
   clearRedditPostCache();
+});
+
+test("Warframe post mounts by Share after hydration and recovers from shadow row replacement", async (t) => {
+  const original = "https://i.redd.it/jt9hyb0cgn7i1.png";
+  const preview =
+    "https://preview.redd.it/i-went-to-test-new-cascade-its-a-troll-mode-v0-jt9hyb0cgn7i1.png?width=640&auto=webp";
+  const attrs = {
+    id: "t3_1yl7fd5",
+    permalink:
+      "/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/",
+    "post-type": "image",
+    "content-href": original,
+    author: "TazFull",
+  };
+  const photo = {
+    id: "post-image",
+    currentSrc: preview,
+    naturalWidth: 640,
+    naturalHeight: 361,
+    closest: (sel) => (sel === "shreddit-post" ? post : null),
+  };
+  const credit = { querySelector: () => null };
+  const share = {};
+  const row = {
+    querySelector: (sel) =>
+      sel.includes('slot[name="share-button"]') ? share : null,
+  };
+  let currentRow = null;
+  const root = {
+    querySelector: (sel) => (sel.includes("action-row") ? currentRow : null),
+  };
+  const post = {
+    getAttribute: (name) => attrs[name],
+    querySelector: (sel) => (sel.includes("credit-bar") ? credit : null),
+    querySelectorAll: (sel) =>
+      sel === "img"
+        ? [{ ...photo, className: "post-background-image-filter" }, photo]
+        : [],
+  };
+  const scan = () =>
+    reddit.findInlineTargets({
+      querySelectorAll: (sel) => (sel === "shreddit-post" ? [post] : []),
+    });
+  let notify;
+  let watching;
+  let define;
+  const defined = new Promise((resolve) => {
+    define = resolve;
+  });
+  const oldObserver = globalThis.MutationObserver;
+  const oldRegistry = globalThis.customElements;
+  t.after(() => {
+    if (oldObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = oldObserver;
+    if (oldRegistry === undefined) delete globalThis.customElements;
+    else globalThis.customElements = oldRegistry;
+  });
+  globalThis.customElements = { whenDefined: () => defined };
+  globalThis.MutationObserver = class {
+    constructor(cb) {
+      notify = cb;
+    }
+    observe(target) {
+      watching = target;
+    }
+    disconnect() {
+      watching = null;
+    }
+  };
+
+  const [fallback] = scan();
+  assert.equal(fallback.container, credit);
+  let rescans = 0;
+  const onChange = () => rescans++;
+  const stop = fallback.observeMount(
+    { isConnected: true, getRootNode: () => null },
+    onChange,
+  );
+  post.shadowRoot = root;
+  define();
+  await defined;
+  assert.equal(watching, root);
+  assert.equal(rescans, 0);
+  currentRow = row;
+  notify();
+  assert.equal(rescans, 1);
+  stop();
+  assert.equal(watching, null);
+
+  const [target] = scan();
+  assert.equal(target.container, row);
+  assert.equal(target.before, share);
+  const [item] = target.getMediaItems();
+  assert.equal(item.key, "reddit:media/jt9hyb0cgn7i1");
+  assert.deepEqual(item.candidates, [original, preview]);
+  assert.equal(
+    item.sourceUrl,
+    "https://www.reddit.com/r/Warframe/comments/1yl7fd5/",
+  );
+  assert.equal(item.meta.collection, "Warframe");
+  assert.equal(item.meta.author, "TazFull");
+  assert.deepEqual(reddit.getItemMeta(photo), item.meta);
+
+  const host = { isConnected: true, getRootNode: () => root };
+  const disconnect = target.observeMount(host, onChange);
+  notify(); // Vote count updates leave the button alone.
+  assert.equal(rescans, 1);
+  currentRow = { ...row };
+  host.isConnected = false;
+  notify();
+  assert.equal(rescans, 2);
+  assert.equal(scan()[0].container, currentRow);
+  disconnect();
+  assert.equal(watching, null);
+});
+
+test("lazy image placeholders use allowed responsive URLs once they appear", () => {
+  const fields = {};
+  const img = {
+    currentSrc: "data:image/gif;base64,AAAA",
+    getAttribute: (name) => fields[name],
+    naturalWidth: 0,
+    naturalHeight: 0,
+  };
+  const post = { querySelectorAll: (sel) => (sel === "img" ? [img] : []) };
+  const scan = () =>
+    reddit.findInlineTargets({
+      querySelectorAll: (sel) => (sel === "shreddit-post" ? [post] : []),
+    });
+  assert.equal(scan().length, 0);
+  fields["data-lazy-srcset"] =
+    "https://evil.test/1.jpg 1920w, https://preview.redd.it/lazy.png?width=640 640w";
+  const [item] = scan()[0].getMediaItems();
+  assert.deepEqual(item.candidates, [
+    "https://i.redd.it/lazy.png",
+    "https://preview.redd.it/lazy.png?width=640",
+  ]);
+});
+
+test("Reddit video links never download posters, manifests or video landing pages as photos", async () => {
+  const poster = { currentSrc: "https://preview.redd.it/poster.jpg" };
+  const attrs = { id: "t3_clip", "content-href": "https://v.redd.it/clip" };
+  let player = null;
+  const post = {
+    getAttribute: (name) => attrs[name],
+    querySelector: (sel) => (sel.includes("shreddit-player") ? player : null),
+    querySelectorAll: (sel) => (sel === "img" ? [poster] : []),
+  };
+  const doc = {
+    querySelectorAll: (sel) => (sel === "shreddit-post" ? [post] : []),
+  };
+  const [target] = reddit.findInlineTargets(doc);
+  const [video] = target.getMediaItems();
+  assert.equal(video.type, "video");
+  assert.equal(video.key, "reddit:video/clip");
+  assert.deepEqual(video.candidates, []);
+  assert.deepEqual(target.getImages(), []);
+  assert.deepEqual(reddit.findInlineTargets(doc, { allowVideos: false }), []);
+  for (const url of [
+    attrs["content-href"],
+    "https://v.redd.it/clip/index.m3u8",
+    "https://v.redd.it/clip/DASHPlaylist.mpd",
+  ]) {
+    assert.equal(reddit.isAllowedImageUrl(url), false);
+    assert.deepEqual(redditImageCandidates(url), []);
+    assert.equal(extractMediaFromRedditPostJson({ url }), null);
+  }
+  const mp4 = "https://v.redd.it/clip/DASH_720.mp4";
+  player = { getAttribute: (key) => (key === "src" ? mp4 : null) };
+  assert.deepEqual(await video.resolveCandidates(), [mp4]);
+  assert.deepEqual(target.getMediaItems()[0].candidates, [mp4]);
+  player = null;
+  attrs["content-href"] = mp4;
+  assert.deepEqual(target.getMediaItems()[0].candidates, [mp4]);
+  attrs["content-href"] = "";
+  attrs["post-type"] = "video";
+  assert.equal(target.getMediaItems()[0].type, "video");
 });

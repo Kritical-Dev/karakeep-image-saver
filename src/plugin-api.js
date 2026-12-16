@@ -19,6 +19,8 @@
  * @property {(img: HTMLImageElement) => (string | null | undefined)[]} getTitleCandidates
  * @property {(img: HTMLImageElement) => string} getSourcePageUrl
  * @property {(imageUrl: string) => string} getImageKey
+ * @property {(img: HTMLImageElement) => MediaItemMeta} [getItemMeta]
+ * @property {string[]} [inlineAttributes]     Additional media attributes that trigger a rescan.
  * @property {(img: HTMLImageElement) => string[]} [getImageCandidates]
  * @property {(title: string) => string} [cleanTitle]       Strip site-specific title noise.
  * @property {string[]} [noiseTitles]                       Extra low-value titles to ignore.
@@ -49,6 +51,8 @@
  *
  * @typedef {Object} InlineTarget
  * @property {Element} container               Action bar / host element to append the button into.
+ * @property {Element} [before]               Direct child to insert before.
+ * @property {(host: Element, rescan: () => void) => () => void} [observeMount] Watch changes outside the document observer until unmount.
  * @property {() => HTMLImageElement[]} [getImages]
  * @property {(options?: { allowVideos?: boolean, allSlides?: boolean }) => InlineMediaItem[]} [getMediaItems]
  * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).

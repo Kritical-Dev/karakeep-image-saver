@@ -21,10 +21,13 @@ import {
   fetchRedgifsMp4Urls,
   isAllowedRedditMetadataUrl,
   isRedditHost,
+  isRedditImageUrl,
   isRedditMediaUrl,
+  isRedditVideoLink,
   isRedditVideoUrl,
   normalizeRedditMediaUrl,
   parseRedditPostUrl,
+  parseRedditSrcset,
   redditImageCandidates,
 } from "./reddit-media.js";
 
@@ -39,6 +42,8 @@ const SHREDDIT_ACTION_ROW_SELECTOR = [
   '[data-testid="action-row"]',
   ".shreddit-post-action-row",
   '[slot="action-row"]',
+].join(", ");
+const SHREDDIT_ACTION_SELECTOR = [
   "shreddit-post-share-button",
   'a[data-post-click-location="comments-button"]',
   'button[data-post-click-location="comments-button"]',
@@ -65,12 +70,19 @@ export function cleanRedditTitle(raw) {
 
 function getImgUrl(img) {
   if (!img || typeof img !== "object") return "";
+  for (const url of [
+    img.currentSrc,
+    img.src,
+    img.getAttribute?.("data-lazy-src"),
+  ]) {
+    if (isRedditImageUrl(url)) return url.trim();
+  }
+  // Lazy slides may have only a placeholder and a responsive source list.
   return (
-    img.currentSrc ||
-    img.src ||
-    img.getAttribute?.("data-lazy-src") ||
-    ""
-  ).trim();
+    parseRedditSrcset(getImgSrcset(img)).find(({ url }) =>
+      isRedditImageUrl(url),
+    )?.url || ""
+  );
 }
 
 function getImgSrcset(img) {
@@ -85,8 +97,7 @@ function getImgSrcset(img) {
 
 export function isEligibleRedditImage(img) {
   if (!img || typeof img !== "object") return false;
-  const src = getImgUrl(img);
-  if (!isRedditMediaUrl(src) || isRedditVideoUrl(src)) return false;
+  if (!getImgUrl(img)) return false;
 
   // Exclude blurred backdrop clones that Shreddit puts behind portrait images.
   const id = (img.id || img.getAttribute?.("id") || "").toLowerCase();
@@ -213,6 +224,13 @@ function getOldRedditPostInfo(thing) {
   return { postId, subreddit, author, date, title, contentHref, sourceUrl };
 }
 
+function getImagePostInfo(img) {
+  const post = img.closest?.("shreddit-post");
+  if (post) return getShredditPostInfo(post);
+  const thing = img.closest?.(".thing.link");
+  return thing ? getOldRedditPostInfo(thing) : null;
+}
+
 function buildRedditMeta(info) {
   return {
     site: "reddit",
@@ -239,21 +257,46 @@ function findActionRowInRoot(searchRoot) {
   if (!searchRoot || typeof searchRoot.querySelector !== "function") {
     return null;
   }
-  const match = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
+  const row = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
+  if (row) return row;
+  const match = searchRoot.querySelector(SHREDDIT_ACTION_SELECTOR);
   if (!match) return null;
-  if (
-    match.getAttribute?.("data-testid") === "action-row" ||
-    match.getAttribute?.("slot") === "action-row" ||
-    (typeof match.className === "string" &&
-      match.className.includes("action-row"))
-  ) {
-    return match;
-  }
   const parent = match.parentElement;
   if (parent && parent.parentElement && parent.children?.length === 1) {
     return parent.parentElement;
   }
   return parent || null;
+}
+
+// Document observers cannot see Reddit hydrating or replacing a shadow row.
+// Ignore routine vote/count updates while our control is still in the row.
+function observeShredditMount(post, host, rescan) {
+  let observer;
+  let stopped = false;
+  const watch = () => {
+    const root = post.shadowRoot;
+    if (stopped || !root || typeof MutationObserver !== "function") return;
+    const check = () => {
+      if (
+        !host.isConnected ||
+        (host.getRootNode() !== root && findActionRowInRoot(root))
+      ) {
+        rescan();
+      }
+    };
+    observer = new MutationObserver(check);
+    observer.observe(root, { childList: true, subtree: true });
+    check();
+  };
+  if (post.shadowRoot) {
+    watch();
+  } else {
+    globalThis.customElements?.whenDefined("shreddit-post").then(watch);
+  }
+  return () => {
+    stopped = true;
+    observer?.disconnect();
+  };
 }
 
 function findShredditActionBar(post) {
@@ -424,6 +467,53 @@ function buildRedgifsVideoItem(redgifsId, info, meta) {
   };
 }
 
+function hasShredditVideo(post, href) {
+  return (
+    isRedditVideoLink(href) ||
+    post.getAttribute?.("post-type") === "video" ||
+    post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) ||
+    post.querySelector?.("video")
+  );
+}
+
+function collectRedditVideoItems(post, info, meta) {
+  const readUrls = () => {
+    const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
+    const urls = collectPlayerDirectVideoUrls(player, post);
+    if (
+      isRedditVideoUrl(info.contentHref) &&
+      !urls.includes(info.contentHref)
+    ) {
+      urls.push(info.contentHref);
+    }
+    return urls;
+  };
+  const candidates = readUrls();
+  if (!info.postId && !candidates.length) return [];
+  return [
+    {
+      type: "video",
+      key: info.postId
+        ? `reddit:video/${info.postId}`
+        : normalizeRedditMediaUrl(candidates[0]),
+      candidates,
+      resolveCandidates: async (fetchJson) => {
+        const fresh = readUrls();
+        if (fresh.length) return fresh;
+        const fetched = await fetchRedditPostMedia(info.postId);
+        if (fetched?.type === "video") return fetched.urls;
+        if (fetched?.type === "redgifs") {
+          return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
+        }
+        return [];
+      },
+      title: formatPostTitle(info.title, info),
+      sourceUrl: info.sourceUrl,
+      meta,
+    },
+  ];
+}
+
 function collectShredditMediaItems(post, { allowVideos = true } = {}) {
   const info = getShredditPostInfo(post);
   const meta = buildRedditMeta(info);
@@ -435,46 +525,12 @@ function collectShredditMediaItems(post, { allowVideos = true } = {}) {
     return [buildRedgifsVideoItem(redgifsId, info, meta)];
   }
 
-  // 2. Video posts (`shreddit-player*` or `<video>`).
-  const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
-  const rawVideo = !player ? post.querySelector?.("video") : null;
-  if (player || rawVideo) {
-    if (!allowVideos) return [];
-    const directUrls = collectPlayerDirectVideoUrls(player, post);
-    const keyId =
-      info.postId ||
-      (directUrls[0] ? normalizeRedditMediaUrl(directUrls[0]) : "");
-    if (!keyId) return [];
-    const key = keyId.startsWith("reddit:") ? keyId : `reddit:video/${keyId}`;
-    const title = formatPostTitle(info.title, info);
-
-    return [
-      {
-        type: "video",
-        key,
-        candidates: directUrls,
-        resolveCandidates: async (fetchJson) => {
-          const fresh = collectPlayerDirectVideoUrls(player, post);
-          if (fresh.length > 0) return fresh;
-          if (info.postId) {
-            const fetched = await fetchRedditPostMedia(info.postId);
-            if (fetched?.type === "video" && fetched.urls.length > 0) {
-              return fetched.urls;
-            }
-            if (fetched?.type === "redgifs" && fetched.redgifsId) {
-              return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
-            }
-          }
-          return [];
-        },
-        title,
-        sourceUrl: info.sourceUrl,
-        meta,
-      },
-    ];
+  // 2. A video post can show only its poster until the player loads.
+  if (hasShredditVideo(post, info.contentHref)) {
+    return allowVideos ? collectRedditVideoItems(post, info, meta) : [];
   }
 
-  // 2. Gallery posts (`gallery-carousel`): save all images in the gallery.
+  // 3. Gallery posts (`gallery-carousel`): save all images in the gallery.
   const galleryImgs = collectShredditGalleryImages(post);
   if (galleryImgs.length > 0) {
     return galleryImgs
@@ -494,29 +550,13 @@ function collectShredditMediaItems(post, { allowVideos = true } = {}) {
       .filter(Boolean);
   }
 
-  // 3. Single image posts (`shreddit-media-lightbox-listener` / `content-href`).
+  // 4. Single image posts (`shreddit-media-lightbox-listener` / `content-href`).
   const primaryImg = findPrimaryShredditImage(post);
   const extraUrls = isRedditMediaUrl(info.contentHref)
     ? [info.contentHref]
     : [];
   const mainUrl = primaryImg ? getImgUrl(primaryImg) : info.contentHref;
   if (!mainUrl || !isRedditMediaUrl(mainUrl)) return [];
-
-  if (isRedditVideoUrl(mainUrl)) {
-    if (!allowVideos) return [];
-    return [
-      {
-        type: "video",
-        key: info.postId
-          ? `reddit:video/${info.postId}`
-          : normalizeRedditMediaUrl(mainUrl),
-        candidates: [mainUrl],
-        title: formatPostTitle(info.title, info),
-        sourceUrl: info.sourceUrl,
-        meta,
-      },
-    ];
-  }
 
   const candidates = redditImageCandidates(
     mainUrl,
@@ -538,6 +578,10 @@ function collectShredditMediaItems(post, { allowVideos = true } = {}) {
 }
 
 function collectShredditImages(post) {
+  const href = post.getAttribute?.("content-href");
+  if (hasShredditVideo(post, href) || findRedgifsIdInPost(post, href)) {
+    return [];
+  }
   const gallery = collectShredditGalleryImages(post);
   if (gallery.length > 0) return gallery;
   const single = findPrimaryShredditImage(post);
@@ -556,40 +600,13 @@ function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
     return [buildRedgifsVideoItem(redgifsId, info, meta)];
   }
 
-  // 2. Reddit-hosted video (`v.redd.it`).
-  if (
-    domain === "v.redd.it" ||
-    (info.contentHref && info.contentHref.includes("v.redd.it"))
-  ) {
-    if (!allowVideos || !info.postId) return [];
-    const directUrls = collectPlayerDirectVideoUrls(null, thing);
-    return [
-      {
-        type: "video",
-        key: `reddit:video/${info.postId}`,
-        candidates: directUrls,
-        resolveCandidates: async (fetchJson) => {
-          const fresh = collectPlayerDirectVideoUrls(null, thing);
-          if (fresh.length > 0) return fresh;
-          const fetched = await fetchRedditPostMedia(info.postId);
-          if (fetched?.type === "video") return fetched.urls;
-          if (fetched?.type === "redgifs" && fetched.redgifsId) {
-            return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
-          }
-          return [];
-        },
-        title: formatPostTitle(info.title, info),
-        sourceUrl: info.sourceUrl,
-        meta,
-      },
-    ];
+  // 2. Reddit-hosted video.
+  if (domain === "v.redd.it" || isRedditVideoLink(info.contentHref)) {
+    return allowVideos ? collectRedditVideoItems(thing, info, meta) : [];
   }
 
-  // 2. Direct `i.redd.it` / `preview.redd.it` image post.
-  if (
-    isRedditMediaUrl(info.contentHref) &&
-    !isRedditVideoUrl(info.contentHref)
-  ) {
+  // 3. Direct `i.redd.it` / `preview.redd.it` image post.
+  if (isRedditMediaUrl(info.contentHref)) {
     const candidates = redditImageCandidates(info.contentHref);
     if (candidates.length > 0) {
       return [
@@ -605,7 +622,7 @@ function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
     }
   }
 
-  // 3. Expanded gallery/image inside `.expando`.
+  // 4. Expanded gallery/image inside `.expando`.
   const imgs = Array.from(
     thing.querySelectorAll?.(".expando img") || [],
   ).filter(isEligibleRedditImage);
@@ -713,6 +730,15 @@ function findNativeSavePost(event) {
 
 export const reddit = {
   id: "reddit",
+  inlineAttributes: [
+    "content-href",
+    "post-type",
+    "data-url",
+    "srcset",
+    "data-lazy-src",
+    "data-lazy-srcset",
+    "packaged-media-json",
+  ],
   label: "Reddit",
   description:
     "Add a save button to Reddit posts (photos and galleries to Karakeep or local folder; videos always save locally).",
@@ -741,7 +767,7 @@ export const reddit = {
   },
 
   isAllowedImageUrl(mediaUrl) {
-    return isRedditMediaUrl(mediaUrl);
+    return isRedditImageUrl(mediaUrl) || isRedditVideoUrl(mediaUrl);
   },
 
   isAllowedMetadataUrl(url) {
@@ -768,10 +794,18 @@ export const reddit = {
 
         targets.push({
           container,
+          // Keep the button with the actions, ahead of the auto-margin spacer
+          // and any clipped trailing controls on narrow post pages.
+          before: container.querySelector?.(
+            ':scope > slot[name="share-button"], :scope > shreddit-post-share-button',
+          ),
+          observeMount: (host, rescan) =>
+            observeShredditMount(post, host, rescan),
           getImages: () => collectShredditImages(post),
           getMediaItems: (opts) =>
             collectShredditMediaItems(post, opts ?? options),
-          color: sampleActionIconColor(container),
+          // Vote icons can be white on a colored button in light mode.
+          color: "currentColor",
           variant,
         });
       } catch (error) {
@@ -813,44 +847,30 @@ export const reddit = {
   },
 
   getTitleCandidates(img) {
-    const shredditPost = img.closest?.("shreddit-post");
-    if (shredditPost) {
-      const info = getShredditPostInfo(shredditPost);
-      return [
-        info.title,
-        img.alt,
-        info.subreddit && info.postId
-          ? `r/${info.subreddit} ${info.postId}`
-          : info.postId,
-        typeof document !== "undefined" ? document.title : undefined,
-      ];
-    }
-
-    const oldThing = img.closest?.(".thing.link");
-    if (oldThing) {
-      const info = getOldRedditPostInfo(oldThing);
-      return [
-        info.title,
-        img.alt,
-        info.subreddit && info.postId
-          ? `r/${info.subreddit} ${info.postId}`
-          : info.postId,
-        typeof document !== "undefined" ? document.title : undefined,
-      ];
-    }
-
+    const info = getImagePostInfo(img);
+    const pageTitle =
+      typeof document !== "undefined" ? document.title : undefined;
+    if (!info) return [img.alt, pageTitle];
     return [
+      info.title,
       img.alt,
-      typeof document !== "undefined" ? document.title : undefined,
+      info.subreddit && info.postId
+        ? `r/${info.subreddit} ${info.postId}`
+        : info.postId,
+      pageTitle,
     ];
   },
 
   getSourcePageUrl(img) {
-    const shredditPost = img.closest?.("shreddit-post");
-    if (shredditPost) return getShredditPostInfo(shredditPost).sourceUrl;
-    const oldThing = img.closest?.(".thing.link");
-    if (oldThing) return getOldRedditPostInfo(oldThing).sourceUrl;
-    return typeof location !== "undefined" ? location.href : "";
+    return (
+      getImagePostInfo(img)?.sourceUrl ??
+      (typeof location !== "undefined" ? location.href : "")
+    );
+  },
+
+  getItemMeta(img) {
+    const info = getImagePostInfo(img);
+    return info ? buildRedditMeta(info) : { site: "reddit" };
   },
 
   getImageCandidates(img) {
@@ -895,16 +915,26 @@ export const reddit = {
       const match = findNativeSavePost(event);
       if (!match) return;
 
+      if (match.kind === "old") {
+        const href = match.node.getAttribute?.("data-url");
+        if (
+          match.node.getAttribute?.("data-domain") === "v.redd.it" ||
+          isRedditVideoLink(href) ||
+          findRedgifsIdInPost(match.node, href)
+        )
+          return;
+      }
+
       const images =
         match.kind === "shreddit"
           ? collectShredditImages(match.node).filter((img) =>
-              Boolean(img.currentSrc || img.src),
+              isRedditImageUrl(img.currentSrc || img.src),
             )
           : Array.from(
               match.node.querySelectorAll?.(".expando img") || [],
             ).filter(
               (img) =>
-                Boolean(img.currentSrc || img.src) &&
+                isRedditImageUrl(img.currentSrc || img.src) &&
                 isEligibleRedditImage(img),
             );
       if (images.length === 0) return;

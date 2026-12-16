@@ -95,6 +95,9 @@ CDNs.
   list on Pinterest, an **`X`** list on X, an **`Instagram`** list on
   Instagram, and a **`Reddit`** list on Reddit (auto-created if missing) until
   you pick another list or **No list (inbox)** via right-click.
+- On **Reddit**, look for the bookmark icon with a plus sign beside **Share**.
+  It can appear by the post author while the action row loads. A green check
+  means the media is already saved to the selected destination.
 - **Native Save / Bookmark sync:** When a site's destination is set to Karakeep:
   - On **Pinterest**, clicking Pinterest's own **Save** button (or
     picking/creating a board in Pinterest's board dropdown) also saves the pin

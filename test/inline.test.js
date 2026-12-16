@@ -191,3 +191,65 @@ test("InlineManager.scan reads saved storage once per pass and skips unchanged b
     else globalThis.GM_setValue = prevSet;
   }
 });
+
+test("InlineManager inserts before a native control and releases mount observers on replacement and teardown", (t) => {
+  const origDoc = globalThis.document;
+  const origWindow = globalThis.window;
+  t.after(() => {
+    globalThis.document = origDoc;
+    globalThis.window = origWindow;
+  });
+
+  const element = () => ({
+    isConnected: true,
+    dataset: {},
+    style: {},
+    setAttribute() {},
+    addEventListener() {},
+    append() {},
+    replaceChildren() {},
+    remove() {
+      this.isConnected = false;
+    },
+    attachShadow: element,
+  });
+  globalThis.document = { createElement: element, createElementNS: element };
+  globalThis.window = { removeEventListener() {} };
+  let mounts = 0;
+  let stops = 0;
+  let inserted;
+  const share = {};
+  const target = {
+    before: share,
+    container: {
+      insertBefore(host, anchor) {
+        assert.equal(anchor, share);
+        inserted = host;
+      },
+    },
+    observeMount(host) {
+      assert.equal(host, inserted);
+      mounts++;
+      return () => stops++;
+    },
+    getMediaItems: () => [{ type: "image", key: "reddit:media/test" }],
+  };
+  const manager = new InlineManager({
+    plugin: { findInlineTargets: () => [target] },
+  });
+  manager.scan();
+  assert.ok(inserted);
+  manager.scan();
+  assert.equal(mounts, 1);
+  const previous = inserted;
+  previous.remove();
+  manager.scan();
+  assert.notEqual(inserted, previous);
+  assert.equal(mounts, 2);
+  assert.equal(stops, 1);
+  assert.equal(manager.entries.size, 1);
+  manager.destroy();
+  assert.equal(stops, 2);
+  assert.equal(inserted.isConnected, false);
+  assert.equal(manager.entries.size, 0);
+});

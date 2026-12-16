@@ -48,56 +48,55 @@ export function isRedditHost(hostname) {
   return typeof hostname === "string" && REDDIT_HOST.test(hostname);
 }
 
-export function isRedgifsVideoUrl(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl) return false;
+// Classify each candidate in one URL parse. A bare v.redd.it link or
+// streaming manifest identifies a video post, but needs an MP4 lookup.
+function redditMediaKind(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return null;
   try {
     const url = new URL(rawUrl);
-    if (url.protocol !== "https:") return false;
-    if (url.username || url.password) return false;
-    if (!REDGIFS_MEDIA_HOST.test(url.hostname)) return false;
-    const pathname = url.pathname.toLowerCase();
-    return pathname.endsWith(".mp4") || pathname.endsWith(".webm");
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    const path = url.pathname.toLowerCase();
+    if (REDGIFS_MEDIA_HOST.test(url.hostname)) {
+      return path.endsWith(".mp4") || path.endsWith(".webm") ? "redgifs" : null;
+    }
+    if (!ALLOWED_MEDIA_HOSTS.has(url.hostname)) return null;
+    if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return "stream";
+    if (path.endsWith(".mp4")) return "video";
+    if (
+      url.hostname === "v.redd.it" ||
+      url.hostname === "packaged-media.redd.it"
+    ) {
+      return path.includes("/m2-res_") ? "video" : "stream";
+    }
+    // Animated GIF previews may be served as MP4.
+    return url.searchParams.get("format")?.toLowerCase() === "mp4"
+      ? "video"
+      : "image";
   } catch {
-    return false;
+    return null;
   }
 }
 
-/**
- * Only allow HTTPS URLs on Reddit's own media CDN hosts (and RedGIFs MP4 CDN
- * hosts for embedded RedGIFs posts) with no userinfo. Excludes subreddit icons
- * (`styles.redditmedia.com`), static assets (`www.redditstatic.com`), and
- * third-party/external-preview hosts.
- */
+export function isRedgifsVideoUrl(rawUrl) {
+  return redditMediaKind(rawUrl) === "redgifs";
+}
+
 export function isRedditMediaUrl(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl) return false;
-  if (isRedgifsVideoUrl(rawUrl)) return true;
-  try {
-    const url = new URL(rawUrl);
-    if (url.protocol !== "https:") return false;
-    if (url.username || url.password) return false;
-    return ALLOWED_MEDIA_HOSTS.has(url.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  return redditMediaKind(rawUrl) !== null;
+}
+
+export function isRedditImageUrl(rawUrl) {
+  return redditMediaKind(rawUrl) === "image";
 }
 
 export function isRedditVideoUrl(rawUrl) {
-  if (isRedgifsVideoUrl(rawUrl)) return true;
-  if (!isRedditMediaUrl(rawUrl)) return false;
-  try {
-    const url = new URL(rawUrl);
-    const host = url.hostname.toLowerCase();
-    const pathname = url.pathname.toLowerCase();
-    if (pathname.endsWith(".m3u8") || pathname.endsWith(".mpd")) return false;
-    if (host === "v.redd.it" || host === "packaged-media.redd.it") {
-      return pathname.endsWith(".mp4") || pathname.includes("/m2-res_");
-    }
-    // Animated GIFs served as MP4 on preview.redd.it (`?format=mp4`).
-    const format = (url.searchParams.get("format") || "").toLowerCase();
-    return pathname.endsWith(".mp4") || format === "mp4";
-  } catch {
-    return false;
-  }
+  const kind = redditMediaKind(rawUrl);
+  return kind === "video" || kind === "redgifs";
+}
+
+export function isRedditVideoLink(rawUrl) {
+  const kind = redditMediaKind(rawUrl);
+  return kind === "video" || kind === "redgifs" || kind === "stream";
 }
 
 /**
@@ -332,7 +331,7 @@ export function redditImageCandidates(imageUrl, srcset, extraUrls = []) {
   const entries = [];
   const seen = new Set();
   const add = (url, rank) => {
-    if (!isRedditMediaUrl(url) || isRedditVideoUrl(url) || seen.has(url)) {
+    if (seen.has(url) || !isRedditImageUrl(url)) {
       return;
     }
     seen.add(url);

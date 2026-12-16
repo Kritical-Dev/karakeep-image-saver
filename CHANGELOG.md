@@ -2,6 +2,13 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.13.1 — 2026-12-16
+
+### Fixed
+- **Reddit download button** now appears beside Share when available, follows the action row as it loads, and returns if Reddit replaces the row or removes the button.
+- **Reddit media detection** picks up lazy image sources and resolves video links to playable files without downloading the poster or streaming playlist as a photo.
+- **Reddit native Save sync** now supplies the subreddit and author for collection lists and auto-tags, and skips video thumbnails.
+
 ## 0.13.0 — 2026-12-05
 
 ### Fixed

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.13.0
+// @version      0.13.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -2120,47 +2120,42 @@
   function isRedditHost(hostname) {
     return typeof hostname === "string" && REDDIT_HOST.test(hostname);
   }
-  function isRedgifsVideoUrl(rawUrl) {
-    if (typeof rawUrl !== "string" || !rawUrl) return false;
+  function redditMediaKind(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return null;
     try {
       const url = new URL(rawUrl);
-      if (url.protocol !== "https:") return false;
-      if (url.username || url.password) return false;
-      if (!REDGIFS_MEDIA_HOST.test(url.hostname)) return false;
-      const pathname = url.pathname.toLowerCase();
-      return pathname.endsWith(".mp4") || pathname.endsWith(".webm");
+      if (url.protocol !== "https:" || url.username || url.password) return null;
+      const path = url.pathname.toLowerCase();
+      if (REDGIFS_MEDIA_HOST.test(url.hostname)) {
+        return path.endsWith(".mp4") || path.endsWith(".webm") ? "redgifs" : null;
+      }
+      if (!ALLOWED_MEDIA_HOSTS.has(url.hostname)) return null;
+      if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return "stream";
+      if (path.endsWith(".mp4")) return "video";
+      if (url.hostname === "v.redd.it" || url.hostname === "packaged-media.redd.it") {
+        return path.includes("/m2-res_") ? "video" : "stream";
+      }
+      return url.searchParams.get("format")?.toLowerCase() === "mp4" ? "video" : "image";
     } catch {
-      return false;
+      return null;
     }
+  }
+  function isRedgifsVideoUrl(rawUrl) {
+    return redditMediaKind(rawUrl) === "redgifs";
   }
   function isRedditMediaUrl(rawUrl) {
-    if (typeof rawUrl !== "string" || !rawUrl) return false;
-    if (isRedgifsVideoUrl(rawUrl)) return true;
-    try {
-      const url = new URL(rawUrl);
-      if (url.protocol !== "https:") return false;
-      if (url.username || url.password) return false;
-      return ALLOWED_MEDIA_HOSTS.has(url.hostname.toLowerCase());
-    } catch {
-      return false;
-    }
+    return redditMediaKind(rawUrl) !== null;
+  }
+  function isRedditImageUrl(rawUrl) {
+    return redditMediaKind(rawUrl) === "image";
   }
   function isRedditVideoUrl(rawUrl) {
-    if (isRedgifsVideoUrl(rawUrl)) return true;
-    if (!isRedditMediaUrl(rawUrl)) return false;
-    try {
-      const url = new URL(rawUrl);
-      const host = url.hostname.toLowerCase();
-      const pathname = url.pathname.toLowerCase();
-      if (pathname.endsWith(".m3u8") || pathname.endsWith(".mpd")) return false;
-      if (host === "v.redd.it" || host === "packaged-media.redd.it") {
-        return pathname.endsWith(".mp4") || pathname.includes("/m2-res_");
-      }
-      const format = (url.searchParams.get("format") || "").toLowerCase();
-      return pathname.endsWith(".mp4") || format === "mp4";
-    } catch {
-      return false;
-    }
+    const kind = redditMediaKind(rawUrl);
+    return kind === "video" || kind === "redgifs";
+  }
+  function isRedditVideoLink(rawUrl) {
+    const kind = redditMediaKind(rawUrl);
+    return kind === "video" || kind === "redgifs" || kind === "stream";
   }
   function isAllowedRedditMetadataUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
@@ -2324,7 +2319,7 @@
     const entries = [];
     const seen = /* @__PURE__ */ new Set();
     const add = (url, rank) => {
-      if (!isRedditMediaUrl(url) || isRedditVideoUrl(url) || seen.has(url)) {
+      if (seen.has(url) || !isRedditImageUrl(url)) {
         return;
       }
       seen.add(url);
@@ -2528,7 +2523,9 @@
   var SHREDDIT_ACTION_ROW_SELECTOR = [
     '[data-testid="action-row"]',
     ".shreddit-post-action-row",
-    '[slot="action-row"]',
+    '[slot="action-row"]'
+  ].join(", ");
+  var SHREDDIT_ACTION_SELECTOR = [
     "shreddit-post-share-button",
     'a[data-post-click-location="comments-button"]',
     'button[data-post-click-location="comments-button"]',
@@ -2548,7 +2545,16 @@
   }
   function getImgUrl(img) {
     if (!img || typeof img !== "object") return "";
-    return (img.currentSrc || img.src || img.getAttribute?.("data-lazy-src") || "").trim();
+    for (const url of [
+      img.currentSrc,
+      img.src,
+      img.getAttribute?.("data-lazy-src")
+    ]) {
+      if (isRedditImageUrl(url)) return url.trim();
+    }
+    return parseRedditSrcset(getImgSrcset(img)).find(
+      ({ url }) => isRedditImageUrl(url)
+    )?.url || "";
   }
   function getImgSrcset(img) {
     if (!img || typeof img !== "object") return "";
@@ -2556,8 +2562,7 @@
   }
   function isEligibleRedditImage(img) {
     if (!img || typeof img !== "object") return false;
-    const src = getImgUrl(img);
-    if (!isRedditMediaUrl(src) || isRedditVideoUrl(src)) return false;
+    if (!getImgUrl(img)) return false;
     const id = (img.id || img.getAttribute?.("id") || "").toLowerCase();
     if (id.includes("background") || id.includes("blur")) return false;
     const cls = typeof img.className === "string" ? img.className : "";
@@ -2614,6 +2619,12 @@
     const sourceUrl = parsedPermalink?.canonicalUrl || (postId ? subreddit ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/` : `https://www.reddit.com/comments/${postId}/` : typeof location !== "undefined" ? location.href : "");
     return { postId, subreddit, author, date, title, contentHref, sourceUrl };
   }
+  function getImagePostInfo(img) {
+    const post = img.closest?.("shreddit-post");
+    if (post) return getShredditPostInfo(post);
+    const thing = img.closest?.(".thing.link");
+    return thing ? getOldRedditPostInfo(thing) : null;
+  }
   function buildRedditMeta(info) {
     return {
       site: "reddit",
@@ -2635,16 +2646,40 @@
     if (!searchRoot || typeof searchRoot.querySelector !== "function") {
       return null;
     }
-    const match = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
+    const row = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
+    if (row) return row;
+    const match = searchRoot.querySelector(SHREDDIT_ACTION_SELECTOR);
     if (!match) return null;
-    if (match.getAttribute?.("data-testid") === "action-row" || match.getAttribute?.("slot") === "action-row" || typeof match.className === "string" && match.className.includes("action-row")) {
-      return match;
-    }
     const parent = match.parentElement;
     if (parent && parent.parentElement && parent.children?.length === 1) {
       return parent.parentElement;
     }
     return parent || null;
+  }
+  function observeShredditMount(post, host, rescan) {
+    let observer;
+    let stopped = false;
+    const watch = () => {
+      const root = post.shadowRoot;
+      if (stopped || !root || typeof MutationObserver !== "function") return;
+      const check = () => {
+        if (!host.isConnected || host.getRootNode() !== root && findActionRowInRoot(root)) {
+          rescan();
+        }
+      };
+      observer = new MutationObserver(check);
+      observer.observe(root, { childList: true, subtree: true });
+      check();
+    };
+    if (post.shadowRoot) {
+      watch();
+    } else {
+      globalThis.customElements?.whenDefined("shreddit-post").then(watch);
+    }
+    return () => {
+      stopped = true;
+      observer?.disconnect();
+    };
   }
   function findShredditActionBar(post) {
     const fromShadow = findActionRowInRoot(post.shadowRoot);
@@ -2776,6 +2811,41 @@
       meta
     };
   }
+  function hasShredditVideo(post, href) {
+    return isRedditVideoLink(href) || post.getAttribute?.("post-type") === "video" || post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) || post.querySelector?.("video");
+  }
+  function collectRedditVideoItems(post, info, meta) {
+    const readUrls = () => {
+      const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
+      const urls = collectPlayerDirectVideoUrls(player, post);
+      if (isRedditVideoUrl(info.contentHref) && !urls.includes(info.contentHref)) {
+        urls.push(info.contentHref);
+      }
+      return urls;
+    };
+    const candidates = readUrls();
+    if (!info.postId && !candidates.length) return [];
+    return [
+      {
+        type: "video",
+        key: info.postId ? `reddit:video/${info.postId}` : normalizeRedditMediaUrl(candidates[0]),
+        candidates,
+        resolveCandidates: async (fetchJson) => {
+          const fresh = readUrls();
+          if (fresh.length) return fresh;
+          const fetched = await fetchRedditPostMedia(info.postId);
+          if (fetched?.type === "video") return fetched.urls;
+          if (fetched?.type === "redgifs") {
+            return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
+          }
+          return [];
+        },
+        title: formatPostTitle(info.title, info),
+        sourceUrl: info.sourceUrl,
+        meta
+      }
+    ];
+  }
   function collectShredditMediaItems(post, { allowVideos = true } = {}) {
     const info = getShredditPostInfo(post);
     const meta = buildRedditMeta(info);
@@ -2784,39 +2854,8 @@
       if (!allowVideos) return [];
       return [buildRedgifsVideoItem(redgifsId, info, meta)];
     }
-    const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
-    const rawVideo = !player ? post.querySelector?.("video") : null;
-    if (player || rawVideo) {
-      if (!allowVideos) return [];
-      const directUrls = collectPlayerDirectVideoUrls(player, post);
-      const keyId = info.postId || (directUrls[0] ? normalizeRedditMediaUrl(directUrls[0]) : "");
-      if (!keyId) return [];
-      const key = keyId.startsWith("reddit:") ? keyId : `reddit:video/${keyId}`;
-      const title = formatPostTitle(info.title, info);
-      return [
-        {
-          type: "video",
-          key,
-          candidates: directUrls,
-          resolveCandidates: async (fetchJson) => {
-            const fresh = collectPlayerDirectVideoUrls(player, post);
-            if (fresh.length > 0) return fresh;
-            if (info.postId) {
-              const fetched = await fetchRedditPostMedia(info.postId);
-              if (fetched?.type === "video" && fetched.urls.length > 0) {
-                return fetched.urls;
-              }
-              if (fetched?.type === "redgifs" && fetched.redgifsId) {
-                return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
-              }
-            }
-            return [];
-          },
-          title,
-          sourceUrl: info.sourceUrl,
-          meta
-        }
-      ];
+    if (hasShredditVideo(post, info.contentHref)) {
+      return allowVideos ? collectRedditVideoItems(post, info, meta) : [];
     }
     const galleryImgs = collectShredditGalleryImages(post);
     if (galleryImgs.length > 0) {
@@ -2838,19 +2877,6 @@
     const extraUrls = isRedditMediaUrl(info.contentHref) ? [info.contentHref] : [];
     const mainUrl = primaryImg ? getImgUrl(primaryImg) : info.contentHref;
     if (!mainUrl || !isRedditMediaUrl(mainUrl)) return [];
-    if (isRedditVideoUrl(mainUrl)) {
-      if (!allowVideos) return [];
-      return [
-        {
-          type: "video",
-          key: info.postId ? `reddit:video/${info.postId}` : normalizeRedditMediaUrl(mainUrl),
-          candidates: [mainUrl],
-          title: formatPostTitle(info.title, info),
-          sourceUrl: info.sourceUrl,
-          meta
-        }
-      ];
-    }
     const candidates = redditImageCandidates(
       mainUrl,
       primaryImg ? getImgSrcset(primaryImg) : "",
@@ -2869,6 +2895,10 @@
     ];
   }
   function collectShredditImages(post) {
+    const href = post.getAttribute?.("content-href");
+    if (hasShredditVideo(post, href) || findRedgifsIdInPost(post, href)) {
+      return [];
+    }
     const gallery = collectShredditGalleryImages(post);
     if (gallery.length > 0) return gallery;
     const single = findPrimaryShredditImage(post);
@@ -2883,31 +2913,10 @@
       if (!allowVideos) return [];
       return [buildRedgifsVideoItem(redgifsId, info, meta)];
     }
-    if (domain === "v.redd.it" || info.contentHref && info.contentHref.includes("v.redd.it")) {
-      if (!allowVideos || !info.postId) return [];
-      const directUrls = collectPlayerDirectVideoUrls(null, thing);
-      return [
-        {
-          type: "video",
-          key: `reddit:video/${info.postId}`,
-          candidates: directUrls,
-          resolveCandidates: async (fetchJson) => {
-            const fresh = collectPlayerDirectVideoUrls(null, thing);
-            if (fresh.length > 0) return fresh;
-            const fetched = await fetchRedditPostMedia(info.postId);
-            if (fetched?.type === "video") return fetched.urls;
-            if (fetched?.type === "redgifs" && fetched.redgifsId) {
-              return fetchRedgifsMp4Urls(fetched.redgifsId, fetchJson);
-            }
-            return [];
-          },
-          title: formatPostTitle(info.title, info),
-          sourceUrl: info.sourceUrl,
-          meta
-        }
-      ];
+    if (domain === "v.redd.it" || isRedditVideoLink(info.contentHref)) {
+      return allowVideos ? collectRedditVideoItems(thing, info, meta) : [];
     }
-    if (isRedditMediaUrl(info.contentHref) && !isRedditVideoUrl(info.contentHref)) {
+    if (isRedditMediaUrl(info.contentHref)) {
       const candidates = redditImageCandidates(info.contentHref);
       if (candidates.length > 0) {
         return [
@@ -2997,6 +3006,15 @@
   }
   var reddit = {
     id: "reddit",
+    inlineAttributes: [
+      "content-href",
+      "post-type",
+      "data-url",
+      "srcset",
+      "data-lazy-src",
+      "data-lazy-srcset",
+      "packaged-media-json"
+    ],
     label: "Reddit",
     description: "Add a save button to Reddit posts (photos and galleries to Karakeep or local folder; videos always save locally).",
     defaultListName: DEFAULT_REDDIT_LIST_NAME,
@@ -3020,7 +3038,7 @@
       return isRedditHost(hostname);
     },
     isAllowedImageUrl(mediaUrl) {
-      return isRedditMediaUrl(mediaUrl);
+      return isRedditImageUrl(mediaUrl) || isRedditVideoUrl(mediaUrl);
     },
     isAllowedMetadataUrl(url) {
       return isAllowedRedditMetadataUrl(url);
@@ -3040,9 +3058,16 @@
           seenContainers.add(container);
           targets.push({
             container,
+            // Keep the button with the actions, ahead of the auto-margin spacer
+            // and any clipped trailing controls on narrow post pages.
+            before: container.querySelector?.(
+              ':scope > slot[name="share-button"], :scope > shreddit-post-share-button'
+            ),
+            observeMount: (host, rescan) => observeShredditMount(post, host, rescan),
             getImages: () => collectShredditImages(post),
             getMediaItems: (opts) => collectShredditMediaItems(post, opts ?? options),
-            color: sampleActionIconColor2(container),
+            // Vote icons can be white on a colored button in light mode.
+            color: "currentColor",
             variant
           });
         } catch (error) {
@@ -3077,37 +3102,22 @@
       return targets;
     },
     getTitleCandidates(img) {
-      const shredditPost = img.closest?.("shreddit-post");
-      if (shredditPost) {
-        const info = getShredditPostInfo(shredditPost);
-        return [
-          info.title,
-          img.alt,
-          info.subreddit && info.postId ? `r/${info.subreddit} ${info.postId}` : info.postId,
-          typeof document !== "undefined" ? document.title : void 0
-        ];
-      }
-      const oldThing = img.closest?.(".thing.link");
-      if (oldThing) {
-        const info = getOldRedditPostInfo(oldThing);
-        return [
-          info.title,
-          img.alt,
-          info.subreddit && info.postId ? `r/${info.subreddit} ${info.postId}` : info.postId,
-          typeof document !== "undefined" ? document.title : void 0
-        ];
-      }
+      const info = getImagePostInfo(img);
+      const pageTitle = typeof document !== "undefined" ? document.title : void 0;
+      if (!info) return [img.alt, pageTitle];
       return [
+        info.title,
         img.alt,
-        typeof document !== "undefined" ? document.title : void 0
+        info.subreddit && info.postId ? `r/${info.subreddit} ${info.postId}` : info.postId,
+        pageTitle
       ];
     },
     getSourcePageUrl(img) {
-      const shredditPost = img.closest?.("shreddit-post");
-      if (shredditPost) return getShredditPostInfo(shredditPost).sourceUrl;
-      const oldThing = img.closest?.(".thing.link");
-      if (oldThing) return getOldRedditPostInfo(oldThing).sourceUrl;
-      return typeof location !== "undefined" ? location.href : "";
+      return getImagePostInfo(img)?.sourceUrl ?? (typeof location !== "undefined" ? location.href : "");
+    },
+    getItemMeta(img) {
+      const info = getImagePostInfo(img);
+      return info ? buildRedditMeta(info) : { site: "reddit" };
     },
     getImageCandidates(img) {
       const shredditPost = img.closest?.("shreddit-post");
@@ -3135,12 +3145,17 @@
         }
         const match = findNativeSavePost(event);
         if (!match) return;
+        if (match.kind === "old") {
+          const href = match.node.getAttribute?.("data-url");
+          if (match.node.getAttribute?.("data-domain") === "v.redd.it" || isRedditVideoLink(href) || findRedgifsIdInPost(match.node, href))
+            return;
+        }
         const images = match.kind === "shreddit" ? collectShredditImages(match.node).filter(
-          (img) => Boolean(img.currentSrc || img.src)
+          (img) => isRedditImageUrl(img.currentSrc || img.src)
         ) : Array.from(
           match.node.querySelectorAll?.(".expando img") || []
         ).filter(
-          (img) => Boolean(img.currentSrc || img.src) && isEligibleRedditImage(img)
+          (img) => isRedditImageUrl(img.currentSrc || img.src) && isEligibleRedditImage(img)
         );
         if (images.length === 0) return;
         const dedupeKey = images.map((img) => normalizeRedditMediaUrl(img.currentSrc || img.src || "")).filter(Boolean).sort().join("|");
@@ -6554,7 +6569,7 @@ Content-Type: ${safeType}\r
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["src"]
+          attributeFilter: ["src", ...this.plugin.inlineAttributes ?? []]
         });
       }
       window.addEventListener("scroll", this.onScroll, { passive: true });
@@ -6572,10 +6587,14 @@ Content-Type: ${safeType}\r
       window.removeEventListener("scroll", this.onScroll);
       window.removeEventListener("popstate", this.onPopState);
       for (const entry of this.entries) {
-        entry.control.host.remove();
-        this.mountedByContainer.delete(entry.target.container);
+        this.unmount(entry);
       }
-      this.entries.clear();
+    }
+    unmount(entry) {
+      entry.stopObserving?.();
+      entry.control.host.remove();
+      this.mountedByContainer.delete(entry.target.container);
+      this.entries.delete(entry);
     }
     cancelScheduledScan() {
       if (this.scanTimer !== void 0) {
@@ -6650,9 +6669,17 @@ Content-Type: ${safeType}\r
             onContextMenu: (x2, y) => this.onContextMenu(entry, x2, y)
           });
           entry.control = control;
-          target.container.append(control.host);
+          if (target.before) {
+            target.container.insertBefore(control.host, target.before);
+          } else {
+            target.container.append(control.host);
+          }
           this.mountedByContainer.set(target.container, entry);
           this.entries.add(entry);
+          entry.stopObserving = target.observeMount?.(
+            control.host,
+            () => this.scheduleScan()
+          );
           this.syncEntry(entry, options, savedSnapshot);
         } catch (error) {
           console.warn("[karakeep] failed to mount inline button", error);
@@ -6661,9 +6688,7 @@ Content-Type: ${safeType}\r
       for (const entry of this.entries) {
         if (entry.busy) continue;
         if (!activeContainers.has(entry.target.container)) {
-          entry.control.host.remove();
-          this.mountedByContainer.delete(entry.target.container);
-          this.entries.delete(entry);
+          this.unmount(entry);
         }
       }
     }
@@ -6703,7 +6728,7 @@ Content-Type: ${safeType}\r
     pruneDisconnected() {
       for (const entry of this.entries) {
         if (!entry.control.host.isConnected) {
-          this.entries.delete(entry);
+          this.unmount(entry);
         }
       }
     }

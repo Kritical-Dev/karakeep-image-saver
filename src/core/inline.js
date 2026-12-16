@@ -283,7 +283,7 @@ export class InlineManager {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["src"],
+        attributeFilter: ["src", ...(this.plugin.inlineAttributes ?? [])],
       });
     }
     window.addEventListener("scroll", this.onScroll, { passive: true });
@@ -302,10 +302,15 @@ export class InlineManager {
     window.removeEventListener("scroll", this.onScroll);
     window.removeEventListener("popstate", this.onPopState);
     for (const entry of this.entries) {
-      entry.control.host.remove();
-      this.mountedByContainer.delete(entry.target.container);
+      this.unmount(entry);
     }
-    this.entries.clear();
+  }
+
+  unmount(entry) {
+    entry.stopObserving?.();
+    entry.control.host.remove();
+    this.mountedByContainer.delete(entry.target.container);
+    this.entries.delete(entry);
   }
 
   cancelScheduledScan() {
@@ -397,9 +402,16 @@ export class InlineManager {
         });
         entry.control = control;
 
-        target.container.append(control.host);
+        if (target.before) {
+          target.container.insertBefore(control.host, target.before);
+        } else {
+          target.container.append(control.host);
+        }
         this.mountedByContainer.set(target.container, entry);
         this.entries.add(entry);
+        entry.stopObserving = target.observeMount?.(control.host, () =>
+          this.scheduleScan(),
+        );
         this.syncEntry(entry, options, savedSnapshot);
       } catch (error) {
         console.warn("[karakeep] failed to mount inline button", error);
@@ -411,9 +423,7 @@ export class InlineManager {
     for (const entry of this.entries) {
       if (entry.busy) continue;
       if (!activeContainers.has(entry.target.container)) {
-        entry.control.host.remove();
-        this.mountedByContainer.delete(entry.target.container);
-        this.entries.delete(entry);
+        this.unmount(entry);
       }
     }
   }
@@ -474,7 +484,7 @@ export class InlineManager {
   pruneDisconnected() {
     for (const entry of this.entries) {
       if (!entry.control.host.isConnected) {
-        this.entries.delete(entry);
+        this.unmount(entry);
       }
     }
   }
