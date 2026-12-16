@@ -9,7 +9,7 @@ no userscript manager, server, API key or external conversion program.
 1. Use desktop Firefox 142 or later. Disable the previous userscript if it
    is still installed so that you see only the extension’s controls.
 2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.1.1.xpi` or the generated
+   Add-on**. Select `dist/social-downloads-1.1.2.xpi` or the generated
    `dist/firefox/manifest.json`.
 3. Reload any tabs that were already open. If prompted, grant site access
    for the sites you use. Open Firefox’s Extensions menu and pin
@@ -59,7 +59,8 @@ can be a preview. Open the detail page to check for a larger copy.
 | Instagram | The action row or grid thumbnail handles photos, carousels, stories and reels. Available slides and MP4s depend on what the page and the current session expose. |
 | Pinterest | Pin controls or an icon on the thumbnail. Tries original images and falls back to smaller copies. Videos need a direct file. |
 | Bluesky, Mastodon | Feed images and direct files. Tries full-size images first when available. |
-| Threads, Facebook, TikTok, Tumblr, LinkedIn | Rendered post photos and direct video sources. Play the clip or open the post to load more media. |
+| Facebook | Look beside Like and Comment on posts and in the photo viewer. Photos grids have one icon per supported thumbnail. Open a photo for a larger copy. Videos need a direct file. |
+| Threads, TikTok, Tumblr, LinkedIn | Rendered post photos and direct video sources. Play the clip or open the post to load more media. |
 | YouTube | Community post images only. Video playback and Shorts are outside this module. |
 | Pixelfed, Lemmy, Truth Social, VK, Weibo | Media in supported post layouts on recognized hosts. |
 | Discord, Telegram | Direct Discord attachments and public Telegram channel previews on `t.me`. Signed links can expire. |

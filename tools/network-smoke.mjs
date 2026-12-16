@@ -54,6 +54,48 @@ function markup(site, tag, url, wrap) {
     </div>${row}`);
 }
 
+function facebookLayouts(url) {
+  const actions = `<div id="toolbar" style="--secondary-icon:rgb(101,104,108)">
+    <div><div role="button">Like</div></div>
+    <div><div role="button">Comment</div></div>
+  </div>`;
+  const image = `<img width="180" height="145" src="${url}">`;
+  return [
+    [
+      `<div role="article">
+      <a href="/photo/?fbid=1">${image}</a>
+      <div style="display:flex">
+        <div role="button"><span>32</span><i data-visualcompletion="css-img"></i></div>
+        <div role="button"><span>1K</span><i data-visualcompletion="css-img"></i></div>
+      </div>
+      <div role="article">${actions.replace("toolbar", "nested")}</div>
+      ${actions}
+    </div>`,
+      "toolbar",
+    ],
+    [
+      `<main role="main"><div data-pagelet="MediaViewerPhoto">${image}</div></main>
+      <aside role="complementary">${actions}</aside>`,
+      "toolbar",
+    ],
+    [
+      `<div data-pagelet="ProfileTilesFeed_1">
+      <a id="small" href="/photo/?fbid=1" style="display:block;position:relative;width:107px;height:107px">
+        <img width="107" height="107" src="${url}">
+      </a>
+    </div>`,
+      "small",
+    ],
+    [
+      `<div data-pagelet="ProfileAppSection_0">
+      <a id="photo" class="tile" href="/photo.php?fbid=1">${image}</a>
+      <a href="/profile.php?id=2">${image}</a>
+    </div>`,
+      "photo",
+    ],
+  ];
+}
+
 // Execute the real bundle in local frames. Block all media requests and
 // intercept the save message before it reaches the download manager.
 export async function checkNetworks(js) {
@@ -61,8 +103,10 @@ export async function checkNetworks(js) {
   assert.deepEqual(Object.keys(samples).sort(), Object.keys(domains).sort());
   for (const [site, [tag, path, wrap]] of Object.entries(samples)) {
     const url = "https://" + path;
-    const body = markup(site, tag, url, wrap);
-    const response = await js(`
+    const layouts = [[markup(site, tag, url, wrap)]];
+    if (site === "facebook") layouts.push(...facebookLayouts(url));
+    for (const [body, expectedParent] of layouts) {
+      const response = await js(`
       const frame=document.createElement("iframe");
       frame.height=460;
       document.body.replaceChildren(frame);
@@ -109,11 +153,15 @@ export async function checkNetworks(js) {
              b.width<14 || b.width>26 || x<14 || x>width-14 ||
              ![-9,0,9].every(dx=>doc.elementFromPoint(x+dx,y)===host))return [width,"hidden, clipped or covered"];
           const row=host.parentElement;
+          if(${Boolean(expectedParent)} && row.id!==${JSON.stringify(expectedParent || "")})
+            return [width,"wrong container",row.id];
           if(row.id==="toolbar"){
             const r=row.getBoundingClientRect();
             if(r.height!==32||Math.abs(y-r.y-r.height/2)>1)return [width,"misaligned"];
             // Let the button finish transitioning to the new theme color.
             for(const animation of root.querySelector("button").getAnimations())animation.finish();
+            if(host.dataset.socialDownload==="facebook" && getComputedStyle(svg).color!=="rgb(101, 104, 108)")
+              return [width,"Facebook theme mismatch"];
             if(host.hasAttribute("data-feed-action")&&row.querySelector("svg")&&
                (b.width!==20||getComputedStyle(svg).color!==getComputedStyle(peer).color))return [width,"style mismatch"];
           }
@@ -128,7 +176,8 @@ export async function checkNetworks(js) {
         return [selected?.site,selected?.items.length,selected?.items[0].urls.includes(${JSON.stringify(url)})];
       })();
     `);
-    assert.deepEqual(response, [site, 1, true], site);
+      assert.deepEqual(response, [site, 1, true], site);
+    }
   }
   console.log(
     "Passed: icon visibility, alignment, remount and save messages at two widths for",

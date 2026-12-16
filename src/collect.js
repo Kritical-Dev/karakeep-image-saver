@@ -21,9 +21,52 @@ function horizontal(row) {
   );
 }
 
+// Facebook renders the viewer's actions in a sibling pane. Feed controls
+// can be text-only, while reaction counts have labels like "Like: 3 people".
+function facebookActions(owner) {
+  const scope = owner.matches('[data-pagelet="MediaViewerPhoto"]')
+    ? owner
+        .closest("[role=main]")
+        ?.parentElement.querySelector(":scope > [role=complementary]")
+    : owner;
+  if (!scope) return null;
+  const rows = new Set();
+  for (const button of scope.querySelectorAll("button, [role=button]")) {
+    const article = button.closest("[role=article]");
+    if (article && scope.contains(article) && article !== scope) continue;
+    const label = (
+      button.getAttribute("aria-label") || button.textContent
+    ).trim();
+    // Localized actions use a sprite and text. The counters above them
+    // use the same sprites but include a number.
+    if (
+      !/^(Like|Unlike|Comment|Leave a comment|Share|Send)$/i.test(label) &&
+      !(
+        /^\p{L}[\p{L}\p{M} '-]*$/u.test(label) &&
+        button.querySelector('i[data-visualcompletion="css-img"]')
+      )
+    )
+      continue;
+    if (!button.getClientRects().length) continue;
+    // Find the nearest horizontal group shared by two visible actions.
+    for (
+      let row = button.parentElement;
+      row && row !== scope;
+      row = row.parentElement
+    ) {
+      if (row.offsetHeight > 64) break;
+      if (!horizontal(row)) continue;
+      if (rows.has(row)) return row;
+      rows.add(row);
+    }
+  }
+  return null;
+}
+
 // Prefer a post's own action row. Do not insert buttons in the author menu.
 function controls(owner, layout) {
   if (owner.matches("a, button, [role=button]")) return null;
+  if (layout === networks.facebook) return facebookActions(owner);
   if (layout.row) {
     for (const row of owner.querySelectorAll(layout.row)) {
       if (!row.closest("a, button, [role=button]") && horizontal(row))
@@ -128,7 +171,7 @@ function asset(site, node, layout) {
     node.height || node.naturalHeight,
   );
   if (layout.thumbnail && node.matches(layout.thumbnail)) {
-    // Lemmy renders two copies for different breakpoints.
+    // Only use small thumbnails in the active layout.
     if (!node.getClientRects().length) return;
   } else if (size < 120) return;
   return imageItem(site, node);

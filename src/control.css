@@ -186,6 +186,15 @@ button:disabled {
   --size: 36px;
   --icon: 21px;
 }
+:host([data-social-download="facebook"]:not([data-corner])) button {
+  --size: 32px;
+  --hover: var(
+    --hover-overlay,
+    color-mix(in srgb, currentColor 8%, transparent)
+  );
+  color: var(--secondary-icon, var(--action-color, inherit));
+  border-radius: 6px;
+}
 /* The narrow photo view uses outlined Bookmark and Collection buttons. */
 :host([data-social-download="unsplash"]:not([data-corner])) {
   margin-inline-start: 10px;

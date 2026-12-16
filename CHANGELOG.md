@@ -1,5 +1,11 @@
 # Social Downloads
 
+## 1.1.2 — 2026-12-16
+
+- Show the Facebook download icon beside Like and Comment on feed posts and in the photo viewer. Keep it out of the reaction counts and nested comments.
+- Add a download control to each supported Facebook Photos grid thumbnail.
+- Test Facebook's separate viewer sidebar, text-only actions and photo grid in Firefox.
+
 ## 1.1.1 — 2026-12-16
 
 - Match nearby action icons’ size and color on feeds such as Bluesky and YouTube.

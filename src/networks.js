@@ -1,6 +1,8 @@
 // Page hosts and eligible file hosts are separate. The same registry drives
 // the manifest, folder picker, content scanner and background validation.
 const metaFiles = ["*.fbcdn.net", "*.cdninstagram.com"];
+const facebookPhotoLink =
+  ':is([data-pagelet^="ProfileAppSection_"], [data-pagelet^="ProfileTilesFeed_"]) a[href*="/photo"][href*="fbid="]';
 const status = {
   post: ".status, .detailed-status, article, [data-id][role=article]",
   media:
@@ -23,11 +25,10 @@ export const networks = {
     name: "Facebook",
     domains: ["facebook.com"],
     cdns: ["*.fbcdn.net"],
-    post: '[role=article], [data-pagelet^="FeedUnit_"], [data-ad-rendering-role="story"], [role=dialog]',
+    post: `[role=article], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-ad-rendering-role="story"], [role=dialog], [data-pagelet="MediaViewerPhoto"], ${facebookPhotoLink}`,
+    thumbnail: `${facebookPhotoLink} img`,
     media:
-      'a[href*="/photo"] img, a[href*="fbid="] img, [data-ad-rendering-role="story_message"] img, img[data-visualcompletion="media-vc-image"], video',
-    action:
-      '[role=button][aria-label="Like"], [role=button][aria-label="Comment"]',
+      'a[href*="/photo"] img, a[href*="fbid="] img, [data-ad-rendering-role="story_message"] img, img[data-visualcompletion="media-vc-image"], [data-pagelet="MediaViewerPhoto"] img, video',
     caption:
       '[data-ad-preview="message"], [data-ad-rendering-role="story_message"]',
   },
