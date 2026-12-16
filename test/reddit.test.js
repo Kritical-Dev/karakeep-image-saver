@@ -390,6 +390,7 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
     querySelectorAll: () => [],
   };
 
+  const oldButtons = {};
   const oldThing = {
     getAttribute: (attr) => {
       if (attr === "data-fullname") return "t3_old7";
@@ -400,6 +401,7 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
       return null;
     },
     querySelector: (sel) => {
+      if (sel === "ul.flat-list.buttons") return oldButtons;
       if (sel === "a.title") return { textContent: "Pencil Sketch" };
       return null;
     },
@@ -417,10 +419,10 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
   const targets = reddit.findInlineTargets(fakeDoc);
   assert.equal(targets.length, 3);
 
-  assert.equal(targets[0].container, carousel);
-  assert.equal(targets[1].container, player);
-  assert.equal(targets[2].container, oldThing);
-  assert.ok(targets.every((t) => t.variant === "media"));
+  assert.equal(targets[0].container, galleryPost);
+  assert.equal(targets[1].container, videoPost);
+  assert.equal(targets[2].container, oldButtons);
+  assert.ok(targets.every((t) => t.variant === "action"));
 
   const galleryItems = targets[0].getMediaItems();
   assert.equal(galleryItems.length, 2);
@@ -698,7 +700,7 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
   clearRedditPostCache();
 });
 
-test("Warframe post tracks the displayed image through replacement without reading Reddit controls", () => {
+test("Warframe post keeps one action across media replacement and Compact view without reading shadow controls", () => {
   const original = "https://i.redd.it/jt9hyb0cgn7i1.png";
   const preview =
     "https://preview.redd.it/i-went-to-test-new-cascade-its-a-troll-mode-v0-jt9hyb0cgn7i1.png?width=640&auto=webp";
@@ -750,8 +752,9 @@ test("Warframe post tracks the displayed image through replacement without readi
     });
   const targets = scan();
   assert.equal(targets.length, 1);
-  assert.equal(targets[0].container, frame);
-  assert.equal(targets[0].variant, "media");
+  assert.equal(targets[0].container, post);
+  assert.equal(targets[0].slot, "action-row-whitespace");
+  assert.equal(targets[0].variant, "action");
   const [item] = targets[0].getMediaItems();
   assert.equal(item.key, "reddit:media/jt9hyb0cgn7i1");
   assert.deepEqual(item.candidates, [original, preview]);
@@ -764,15 +767,18 @@ test("Warframe post tracks the displayed image through replacement without readi
   assert.deepEqual(reddit.getItemMeta(photo), item.meta);
 
   frame = { ...frame };
-  assert.equal(scan()[0].container, frame);
+  assert.equal(scan()[0].container, post);
   frame = null;
-  assert.deepEqual(
-    scan().map((target) => target.container),
-    [photo],
-  );
+  attrs["view-type"] = "compactView";
+  const compact = scan();
+  assert.equal(compact.length, 1);
+  assert.equal(compact[0].container, post);
+  assert.equal(compact[0].slot, "action-bar-ad-cta");
+  assert.equal(compact[0].getMediaItems()[0].key, item.key);
+  assert.ok(reddit.inlineAttributes.includes("view-type"));
 });
 
-test("media without post markup use their own original URLs and skip excluded images", () => {
+test("standalone pictures and players never produce a second floating control", () => {
   const img = {
     localName: "img",
     src: "https://i.redd.it/example.png",
@@ -781,31 +787,12 @@ test("media without post markup use their own original URLs and skip excluded im
   };
   const video = {
     localName: "video",
-    closest: () => null,
     src: "https://v.redd.it/clip/DASH_720.mp4",
-    matches: (sel) => sel.includes("video"),
   };
-  const nodes = [
-    img,
-    video,
-    { ...img, alt: "Community icon" },
-    { ...img, closest: (sel) => (sel.includes("aside") ? {} : null) },
-    { ...img, src: "https://example.org/image.png" },
-    { ...img, closest: (sel) => (sel.includes(".promoted") ? {} : null) },
-  ];
   const doc = {
-    querySelectorAll: (sel) => (sel.startsWith("img") ? nodes : []),
+    querySelectorAll: (sel) => (sel.startsWith("img") ? [img, video] : []),
   };
-  const targets = reddit.findInlineTargets(doc);
-  assert.deepEqual(
-    targets.map((target) => target.container),
-    [img, video],
-  );
-  assert.deepEqual(
-    targets.map((t) => t.getMediaItems()[0].candidates),
-    [[img.src], [video.src]],
-  );
-  assert.equal(reddit.findInlineTargets(doc, { allowVideos: false }).length, 1);
+  assert.deepEqual(reddit.findInlineTargets(doc), []);
 });
 
 test("lazy image placeholders use allowed responsive URLs once they appear", () => {
@@ -861,7 +848,7 @@ test("Reddit video links never download posters, manifests or video landing page
   }
   const mp4 = "https://v.redd.it/clip/DASH_720.mp4";
   player = { getAttribute: (key) => (key === "src" ? mp4 : null) };
-  assert.equal(reddit.findInlineTargets(doc)[0].container, player);
+  assert.equal(reddit.findInlineTargets(doc)[0].container, post);
   assert.deepEqual(await video.resolveCandidates(), [mp4]);
   assert.deepEqual(target.getMediaItems()[0].candidates, [mp4]);
   player = null;

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mediaPosition } from "../src/core/media-overlays.js";
 
 import {
   INLINE_ATTR,
@@ -193,18 +192,7 @@ test("InlineManager.scan reads saved storage once per pass and skips unchanged b
   }
 });
 
-test("media position stays in view and hides when the remaining area is too small", () => {
-  const rect = { left: -20, top: -50, right: 200, bottom: 500 };
-  assert.deepEqual(mediaPosition(rect, 640, 300, 56), { x: 8, y: 64 });
-  assert.equal(mediaPosition(rect, 640, 40, 10), null);
-  assert.equal(mediaPosition({ ...rect, left: 170 }, 640, 300), null);
-  assert.deepEqual(mediaPosition({ ...rect, left: 162 }, 640, 300), {
-    x: 163,
-    y: 8,
-  });
-});
-
-test("media buttons survive scroll, late loading, removal and anchor replacement", (t) => {
+test("one action button survives late loads, slot changes, removal and post replacement", (t) => {
   const origDoc = globalThis.document;
   const origWindow = globalThis.window;
   t.after(() => {
@@ -235,67 +223,31 @@ test("media buttons survive scroll, late loading, removal and anchor replacement
     },
   };
   let inserted;
-  let frame;
   let rescan;
-  let top = 200;
-  const body = {
+  const post = {
+    isConnected: true,
     append(host) {
       inserted = host;
       host.parentElement = this;
     },
   };
-  const anchor = {
-    isConnected: true,
-    closest: () => null,
-    contains: (node) => node === anchor,
-    getBoundingClientRect: () => ({
-      top,
-      left: 100,
-      right: 600,
-      bottom: top + 300,
-    }),
-  };
-  const header = {
-    contains: () => false,
-    getBoundingClientRect: () => ({ top: 0, bottom: 56 }),
-  };
-  const menu = {
-    parentElement: {
-      parentElement: header,
-      getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
-    },
-    contains: () => false,
-    getBoundingClientRect: () => ({ top: 10, bottom: 48 }),
-  };
   globalThis.document = {
     ...events,
-    body,
+    body: {},
     createElement: element,
     createElementNS: element,
-    documentElement: { clientWidth: 960 },
-    elementsFromPoint: (_x, y) => [
-      inserted,
-      y < 48 ? menu : y < 56 ? header : anchor,
-    ],
   };
   globalThis.window = {
     ...events,
-    innerHeight: 600,
-    requestAnimationFrame(cb) {
-      frame = cb;
-      return 1;
-    },
-    cancelAnimationFrame() {
-      frame = null;
-    },
     setTimeout(cb) {
       rescan = cb;
       return 1;
     },
   };
   const target = {
-    variant: "media",
-    container: anchor,
+    variant: "action",
+    container: post,
+    slot: "action-row-whitespace",
     getMediaItems: () => [{ type: "image", key: "reddit:media/test" }],
   };
   let targets = [];
@@ -307,34 +259,27 @@ test("media buttons survive scroll, late loading, removal and anchor replacement
   targets = [target];
   listeners.get("load")({ target: { matches: () => true } });
   rescan();
-  frame();
-  assert.equal(inserted.parentElement, body);
-  assert.equal(inserted.style.transform, "translate(108px, 208px)");
+  assert.equal(inserted.parentElement, post);
+  assert.equal(inserted.slot, target.slot);
   const previous = inserted;
+  targets = [{ ...target, slot: "action-bar-ad-cta" }];
   manager.scan();
   assert.equal(inserted, previous);
-  top = -100;
-  listeners.get("scroll")();
-  frame();
-  assert.equal(inserted.style.transform, "translate(108px, 64px)");
-  top = -300;
-  listeners.get("scroll")();
-  frame();
-  assert.equal(inserted.style.display, "none");
-
+  assert.equal(inserted.slot, targets[0].slot);
+  assert.equal(manager.entries.size, 1);
   previous.nodeType = 1;
   previous.hasAttribute = (name) => name === INLINE_ATTR;
   previous.remove();
   rescan = null;
   manager.onMutations([
-    { type: "childList", target: body, removedNodes: [previous] },
+    { type: "childList", target: post, removedNodes: [previous] },
   ]);
   rescan();
   assert.notEqual(inserted, previous);
   assert.equal(manager.entries.size, 1);
   const replacement = inserted;
-  targets = [{ ...target, container: { ...anchor } }];
-  anchor.isConnected = false;
+  targets = [{ ...target, container: { ...post } }];
+  post.isConnected = false;
   manager.scan();
   assert.equal(replacement.isConnected, false);
   assert.equal(manager.entries.size, 1);
@@ -342,13 +287,12 @@ test("media buttons survive scroll, late loading, removal and anchor replacement
   assert.equal(inserted.isConnected, false);
   assert.equal(manager.entries.size, 0);
   assert.equal(listeners.size, 0);
-  assert.equal(frame, null);
 });
 
-test("media icons reflect the current destination, including local-only video", () => {
+test("action icons reflect the current destination, including local-only video", () => {
   const manager = new InlineManager({ plugin: {} });
   const target = {
-    variant: "media",
+    variant: "action",
     getMediaItems: () => [{ type: "image", key: "photo" }],
   };
   let rendered;

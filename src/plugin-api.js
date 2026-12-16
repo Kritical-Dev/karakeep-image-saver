@@ -51,11 +51,12 @@
  * @property {MediaItemMeta} [meta]
  *
  * @typedef {Object} InlineTarget
- * @property {Element} container               Inline button parent, or the media element to track for overlays.
+ * @property {Element} container               Inline button parent.
+ * @property {string} [slot]                  Named slot in a web component’s native action bar.
  * @property {() => HTMLImageElement[]} [getImages]
  * @property {(options?: { allowVideos?: boolean, allSlides?: boolean }) => InlineMediaItem[]} [getMediaItems]
  * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).
- * @property {"ghost" | "pill" | "media"} [variant]  Action bar icon, overlay pill, or always-visible media overlay.
+ * @property {"ghost" | "pill" | "action"} [variant]  Action bar icon, overlay pill, or high-contrast action.
  */
 
 /** Fields the build and the runtime require on every plugin. */

@@ -39,7 +39,6 @@ const MIN_MEDIA_DIMENSION = 150;
 const SHREDDIT_PLAYER_SELECTOR =
   "shreddit-player-2, shreddit-player-static-hlsjs, shreddit-player";
 const MEDIA_SLOT = '[slot="post-media-container"]';
-const POST_SELECTOR = "shreddit-post, .thing.link";
 const SKIP_MEDIA =
   "aside, nav, #left-sidebar-container, shreddit-ad-post, shreddit-promoted-post, .promoted, .promotedlink, [slot='credit-bar'], [slot='post-flair'], [data-testid='post-avatar']";
 const AVATAR_ALT_PATTERN = /\b(?:avatar|icon|snoovatar)\s*$/i;
@@ -558,72 +557,17 @@ function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
   return [];
 }
 
-// The anchor is only a source of geometry. Nothing is inserted into the
-// post, its shadow tree, the media player or the surrounding link.
-function postMediaAnchor(post, isVideo) {
-  const frame = post.querySelector?.(MEDIA_SLOT);
-  const content = isVideo
-    ? post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) ||
-      post.querySelector?.('video, shreddit-embed, iframe[src*="redgifs.com"]')
-    : post.querySelector?.("gallery-carousel");
-  for (const node of [frame, content]) {
-    if (!node) continue;
-    const rect = node.getBoundingClientRect?.();
-    if (!rect || (rect.width && rect.height)) return node;
-  }
-  // Collapsed Old Reddit entries and posts still loading their player can
-  // already have a usable media URL.
-  const image = findPrimaryShredditImage(post);
-  if (image) {
-    const rect = image.getBoundingClientRect?.();
-    if (!rect || (rect.width && rect.height)) return image;
-  }
-  return post.querySelector?.("a.thumbnail") || post;
-}
-
-function looseMediaItems(node, options) {
-  const info = getImagePostInfo(node) || {
-    sourceUrl: typeof location === "undefined" ? "" : location.href,
-    title: node.alt || node.title || "",
-  };
-  const meta = buildRedditMeta(info);
-  if (node.localName !== "img") {
-    if (options.allowVideos === false) return [];
-    return collectRedditVideoItems(
-      node,
-      { ...info, contentHref: "", postId: undefined },
-      meta,
-    );
-  }
-  const src = getImgUrl(node);
-  if (!src) return [];
-  return [
-    {
-      type: "image",
-      key: normalizeRedditMediaUrl(src),
-      candidates: redditImageCandidates(src, getImgSrcset(node)),
-      title: formatPostTitle(info.title, info, node.alt),
-      sourceUrl: info.sourceUrl,
-      meta,
-    },
-  ];
+// Let Reddit project our button into the native action bar. The host remains
+// a direct child of the post across shadow-tree hydration and row replacement.
+// Compact uses a separate row with a leading slot before the expand control.
+function redditActionSlot(post) {
+  return post.getAttribute?.("view-type") === "compactView"
+    ? "action-bar-ad-cta"
+    : "action-row-whitespace";
 }
 
 function findRedditMediaTargets(root, options) {
   const targets = [];
-  const covered = new Map();
-  const anchors = new Set();
-  function add(container, read, getImages) {
-    if (anchors.has(container)) return;
-    anchors.add(container);
-    targets.push({
-      container,
-      variant: "media",
-      getImages,
-      getMediaItems: (opts) => read(opts ?? options),
-    });
-  }
-
   for (const [selector, read, images] of [
     ["shreddit-post", collectShredditMediaItems, collectShredditImages],
     [
@@ -638,58 +582,22 @@ function findRedditMediaTargets(root, options) {
     for (const post of root.querySelectorAll(selector)) {
       try {
         if (post.closest?.(SKIP_MEDIA)) continue;
-        const items = read(post, options);
-        if (!items.length) continue;
-        const video = items[0].type === "video";
-        const anchor = postMediaAnchor(post, video);
-        add(
-          anchor,
-          (opts) => read(post, opts),
-          () => images(post),
-        );
-        covered.set(post, {
-          video,
-          keys: new Set(items.map((item) => item.key)),
+        const modern = selector === "shreddit-post";
+        const container = modern
+          ? post
+          : post.querySelector("ul.flat-list.buttons");
+        if (!container || !read(post, options).length) continue;
+        targets.push({
+          container,
+          slot: modern ? redditActionSlot(post) : undefined,
+          variant: "action",
+          getImages: () => images(post),
+          getMediaItems: (opts) => read(post, opts ?? options),
         });
       } catch (error) {
         console.warn("[karakeep] could not read Reddit post", error);
       }
     }
-  }
-
-  // Also handle standalone images, inline pictures, detached lightboxes and
-  // players that have no recognizable post markup. Never save a video poster.
-  for (const node of root.querySelectorAll(
-    `img, video, ${SHREDDIT_PLAYER_SELECTOR}`,
-  )) {
-    if (anchors.has(node) || node.closest?.(SKIP_MEDIA)) continue;
-    const post = node.closest?.(POST_SELECTOR);
-    const group = covered.get(post);
-    const image = node.localName === "img";
-    if (
-      group &&
-      (node.closest(MEDIA_SLOT) ||
-        node.closest("gallery-carousel") ||
-        (!image && group.video))
-    )
-      continue;
-    if (image) {
-      if (!isEligibleRedditImage(node)) continue;
-      if (
-        post &&
-        hasShredditVideo(post, post.getAttribute("content-href")) &&
-        !node.closest('[slot="text-body"]')
-      )
-        continue;
-      if (group?.keys.has(normalizeRedditMediaUrl(getImgUrl(node)))) continue;
-    } else if (
-      node.localName === "video" &&
-      node.closest(SHREDDIT_PLAYER_SELECTOR)
-    ) {
-      continue;
-    }
-    const read = (opts) => looseMediaItems(node, opts);
-    if (read(options).length) add(node, read, () => (image ? [node] : []));
   }
   return targets;
 }
@@ -777,6 +685,7 @@ export const reddit = {
   inlineAttributes: [
     "content-href",
     "post-type",
+    "view-type",
     "data-url",
     "srcset",
     "data-lazy-src",
@@ -790,7 +699,7 @@ export const reddit = {
   ],
   label: "Reddit",
   description:
-    "Show a save icon over Reddit media. Photos and galleries use your selected destination. Videos save locally.",
+    "Show a save icon in the action bar of Reddit media posts. Photos and galleries use your selected destination. Videos save locally.",
   defaultListName: DEFAULT_REDDIT_LIST_NAME,
   defaultListIcon: DEFAULT_REDDIT_LIST_ICON,
   nativeSaveSyncLabel:

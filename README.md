@@ -8,7 +8,7 @@ Supported sites: **Pinterest** (inline button beside Pinterest's pin hover &
 closeup action buttons), **X / Twitter** (inline button in the tweet action
 bar and photo lightbox, matching TwitterMediaHarvest placement),
 **Instagram** (inline button in post, carousel, modal, reel, and story action
-bars), and **Reddit** (an icon over images, galleries, GIFs, and
+bars), and **Reddit** (an action-bar icon for images, galleries, GIFs, and
 Reddit-hosted MP4 videos on modern and Old Reddit). Photos save to
 Karakeep or a local folder; videos, GIFs, and reels always download locally as
 `.mp4`. Adding another site is a single plugin file (see
@@ -95,9 +95,10 @@ CDNs.
   list on Pinterest, an **`X`** list on X, an **`Instagram`** list on
   Instagram, and a **`Reddit`** list on Reddit (auto-created if missing) until
   you pick another list or **No list (inbox)** via right-click.
-- On **Reddit**, the icon stays in the upper-left corner of the visible media
-  in feeds and on comments pages. No hover is needed. The down arrow downloads
-  locally and the bookmark-plus saves to Karakeep. One click saves a gallery.
+- On **Reddit**, look at the start of the post action bar on comments pages
+  and in both Card and Compact feeds. On Old Reddit, look in the post links.
+  The down arrow downloads locally and the bookmark-plus saves to Karakeep.
+  One click saves a gallery. There is no separate button in the image viewer.
   A green check means the media is already saved to the selected destination.
 - **Native Save / Bookmark sync:** When a site's destination is set to Karakeep:
   - On **Pinterest**, clicking Pinterest's own **Save** button (or
@@ -246,7 +247,6 @@ npm run verify        # lint + format:check + test + check
 | `index.js` | bootstrap: plugin lookup, inline manager, native sync, GM menu wiring |
 | `save-controller.js` | injectable save orchestration, collection routing, batch saves, native sync |
 | `inline.js` | Shadow DOM buttons, media discovery and updates |
-| `media-overlays.js` | positioning media buttons during scrolling, resizing and layout changes |
 | `destination.js` | per-site destination mode (`karakeep` / `local`) and folder sanitizer |
 | `download.js` | local `GM_download` transport with candidate fallback + watchdog |
 | `targeting.js` | size threshold and HTTPS/CDN URL allowlist gating |

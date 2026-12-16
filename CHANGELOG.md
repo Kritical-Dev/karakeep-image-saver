@@ -2,6 +2,12 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.14.1 — 2026-12-16
+
+### Changed
+- Reddit shows one icon at the start of the post action bar in Card view, Compact view and comments. On Old Reddit the icon appears with the post links.
+- Removed the floating media button. Expanding a post, changing views or replacing the player keeps the action attached to the post.
+
 ## 0.14.0 — 2026-12-16
 
 ### Changed

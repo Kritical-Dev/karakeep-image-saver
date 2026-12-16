@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.14.0
+// @version      0.14.1
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -2521,7 +2521,6 @@
   var MIN_MEDIA_DIMENSION2 = 150;
   var SHREDDIT_PLAYER_SELECTOR = "shreddit-player-2, shreddit-player-static-hlsjs, shreddit-player";
   var MEDIA_SLOT = '[slot="post-media-container"]';
-  var POST_SELECTOR = "shreddit-post, .thing.link";
   var SKIP_MEDIA = "aside, nav, #left-sidebar-container, shreddit-ad-post, shreddit-promoted-post, .promoted, .promotedlink, [slot='credit-bar'], [slot='post-flair'], [data-testid='post-avatar']";
   var AVATAR_ALT_PATTERN2 = /\b(?:avatar|icon|snoovatar)\s*$/i;
   var SAVE_MENU_LABEL = /^save(?:\s+post)?$/i;
@@ -2884,62 +2883,11 @@
     }
     return [];
   }
-  function postMediaAnchor(post, isVideo) {
-    const frame = post.querySelector?.(MEDIA_SLOT);
-    const content = isVideo ? post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) || post.querySelector?.('video, shreddit-embed, iframe[src*="redgifs.com"]') : post.querySelector?.("gallery-carousel");
-    for (const node of [frame, content]) {
-      if (!node) continue;
-      const rect = node.getBoundingClientRect?.();
-      if (!rect || rect.width && rect.height) return node;
-    }
-    const image = findPrimaryShredditImage(post);
-    if (image) {
-      const rect = image.getBoundingClientRect?.();
-      if (!rect || rect.width && rect.height) return image;
-    }
-    return post.querySelector?.("a.thumbnail") || post;
-  }
-  function looseMediaItems(node, options) {
-    const info = getImagePostInfo(node) || {
-      sourceUrl: typeof location === "undefined" ? "" : location.href,
-      title: node.alt || node.title || ""
-    };
-    const meta = buildRedditMeta(info);
-    if (node.localName !== "img") {
-      if (options.allowVideos === false) return [];
-      return collectRedditVideoItems(
-        node,
-        { ...info, contentHref: "", postId: void 0 },
-        meta
-      );
-    }
-    const src = getImgUrl(node);
-    if (!src) return [];
-    return [
-      {
-        type: "image",
-        key: normalizeRedditMediaUrl(src),
-        candidates: redditImageCandidates(src, getImgSrcset(node)),
-        title: formatPostTitle(info.title, info, node.alt),
-        sourceUrl: info.sourceUrl,
-        meta
-      }
-    ];
+  function redditActionSlot(post) {
+    return post.getAttribute?.("view-type") === "compactView" ? "action-bar-ad-cta" : "action-row-whitespace";
   }
   function findRedditMediaTargets(root, options) {
     const targets = [];
-    const covered = /* @__PURE__ */ new Map();
-    const anchors = /* @__PURE__ */ new Set();
-    function add(container, read, getImages) {
-      if (anchors.has(container)) return;
-      anchors.add(container);
-      targets.push({
-        container,
-        variant: "media",
-        getImages,
-        getMediaItems: (opts) => read(opts ?? options)
-      });
-    }
     for (const [selector, read, images] of [
       ["shreddit-post", collectShredditMediaItems, collectShredditImages],
       [
@@ -2953,43 +2901,20 @@
       for (const post of root.querySelectorAll(selector)) {
         try {
           if (post.closest?.(SKIP_MEDIA)) continue;
-          const items = read(post, options);
-          if (!items.length) continue;
-          const video = items[0].type === "video";
-          const anchor = postMediaAnchor(post, video);
-          add(
-            anchor,
-            (opts) => read(post, opts),
-            () => images(post)
-          );
-          covered.set(post, {
-            video,
-            keys: new Set(items.map((item) => item.key))
+          const modern = selector === "shreddit-post";
+          const container = modern ? post : post.querySelector("ul.flat-list.buttons");
+          if (!container || !read(post, options).length) continue;
+          targets.push({
+            container,
+            slot: modern ? redditActionSlot(post) : void 0,
+            variant: "action",
+            getImages: () => images(post),
+            getMediaItems: (opts) => read(post, opts ?? options)
           });
         } catch (error) {
           console.warn("[karakeep] could not read Reddit post", error);
         }
       }
-    }
-    for (const node of root.querySelectorAll(
-      `img, video, ${SHREDDIT_PLAYER_SELECTOR}`
-    )) {
-      if (anchors.has(node) || node.closest?.(SKIP_MEDIA)) continue;
-      const post = node.closest?.(POST_SELECTOR);
-      const group = covered.get(post);
-      const image = node.localName === "img";
-      if (group && (node.closest(MEDIA_SLOT) || node.closest("gallery-carousel") || !image && group.video))
-        continue;
-      if (image) {
-        if (!isEligibleRedditImage(node)) continue;
-        if (post && hasShredditVideo(post, post.getAttribute("content-href")) && !node.closest('[slot="text-body"]'))
-          continue;
-        if (group?.keys.has(normalizeRedditMediaUrl(getImgUrl(node)))) continue;
-      } else if (node.localName === "video" && node.closest(SHREDDIT_PLAYER_SELECTOR)) {
-        continue;
-      }
-      const read = (opts) => looseMediaItems(node, opts);
-      if (read(options).length) add(node, read, () => image ? [node] : []);
     }
     return targets;
   }
@@ -3046,6 +2971,7 @@
     inlineAttributes: [
       "content-href",
       "post-type",
+      "view-type",
       "data-url",
       "srcset",
       "data-lazy-src",
@@ -3058,7 +2984,7 @@
       "packaged-media-json"
     ],
     label: "Reddit",
-    description: "Show a save icon over Reddit media. Photos and galleries use your selected destination. Videos save locally.",
+    description: "Show a save icon in the action bar of Reddit media posts. Photos and galleries use your selected destination. Videos save locally.",
     defaultListName: DEFAULT_REDDIT_LIST_NAME,
     defaultListIcon: DEFAULT_REDDIT_LIST_ICON,
     nativeSaveSyncLabel: `Also save post photos to Karakeep list "Reddit" when clicking Reddit's Save button`,
@@ -4210,103 +4136,6 @@
       throw new SaveError("other", "Karakeep returned an unexpected response");
     }
   }
-
-  // src/core/media-overlays.js
-  var SIZE = 36;
-  var INSET = 8;
-  function mediaPosition(rect, width, height, top = 0) {
-    const left = Math.max(rect.left, 0);
-    const right = Math.min(rect.right, width);
-    const start2 = Math.max(rect.top, top);
-    const end = Math.min(rect.bottom, height);
-    if (right - left < SIZE || end - start2 < SIZE) return null;
-    return {
-      x: Math.round(left + Math.min(INSET, (right - left - SIZE) / 2)),
-      y: Math.round(start2 + Math.min(INSET, (end - start2 - SIZE) / 2))
-    };
-  }
-  function positionFor(anchor, hosts) {
-    const rect = anchor.getBoundingClientRect();
-    const width = document.documentElement.clientWidth;
-    const height = window.innerHeight;
-    let point = mediaPosition(rect, width, height);
-    if (!point || !document.elementsFromPoint) return point;
-    for (let pass = 0; point && pass < 3; pass++) {
-      const hit = document.elementsFromPoint(point.x + SIZE / 2, point.y + SIZE / 2).find((node) => !hosts.has(node));
-      if (!hit || anchor.contains(hit) || hit.contains(anchor)) return point;
-      const owner = anchor.closest("shreddit-post, .thing.link");
-      if (owner?.contains(hit) && hit.closest('[slot="full-post-link"]'))
-        return point;
-      let cover;
-      for (let node = hit; node; node = node.parentElement) {
-        const bounds = node.getBoundingClientRect();
-        if (bounds.top <= 0 && bounds.bottom > point.y + SIZE / 2) {
-          cover = bounds;
-          break;
-        }
-      }
-      if (!cover || cover.bottom >= height) return null;
-      point = mediaPosition(rect, width, height, cover.bottom);
-    }
-    return null;
-  }
-  var MediaOverlays = class {
-    constructor() {
-      this.hosts = /* @__PURE__ */ new Map();
-      this.frame = null;
-      this.schedule = () => {
-        if (this.frame !== null) return;
-        this.frame = window.requestAnimationFrame(() => {
-          this.frame = null;
-          this.update();
-        });
-      };
-      this.resize = typeof ResizeObserver === "function" ? new ResizeObserver(this.schedule) : null;
-      this.resize?.observe(document.body);
-      window.addEventListener("scroll", this.schedule, {
-        capture: true,
-        passive: true
-      });
-      window.addEventListener("resize", this.schedule);
-      document.addEventListener("fullscreenchange", this.schedule);
-    }
-    mount(anchor, host) {
-      host.style.cssText = "position:fixed;top:0;left:0;display:none;pointer-events:auto;z-index:2147483645;margin:0;padding:0;";
-      this.hosts.set(host, anchor);
-      this.resize?.observe(anchor);
-      document.body.append(host);
-    }
-    update() {
-      const placements = [];
-      for (const [host, anchor] of this.hosts) {
-        const point = anchor.isConnected ? positionFor(anchor, this.hosts) : null;
-        placements.push({ host, anchor, point });
-      }
-      for (const { host, anchor, point } of placements) {
-        if (!point) {
-          host.style.display = "none";
-          continue;
-        }
-        const parent = anchor.closest("dialog[open]") || document.body;
-        if (host.parentElement !== parent) parent.append(host);
-        host.style.transform = `translate(${point.x}px, ${point.y}px)`;
-        host.style.display = "inline-flex";
-      }
-    }
-    unmount(host) {
-      const anchor = this.hosts.get(host);
-      if (anchor) this.resize?.unobserve(anchor);
-      this.hosts.delete(host);
-    }
-    destroy() {
-      if (this.frame !== null) window.cancelAnimationFrame(this.frame);
-      this.resize?.disconnect();
-      window.removeEventListener("scroll", this.schedule, true);
-      window.removeEventListener("resize", this.schedule);
-      document.removeEventListener("fullscreenchange", this.schedule);
-      this.hosts.clear();
-    }
-  };
 
   // src/core/saved.js
   var SAVED_KEY = "karakeep.saved";
@@ -6441,6 +6270,11 @@ Content-Type: ${safeType}\r
     justify-content: center;
     flex: none;
   }
+  /* Both Reddit layouts project the host into a flex row. Keep it first
+     even when the available slot is at the opposite end of the row. */
+  :host([slot]) {
+    order: -1;
+  }
   .ks-inline-btn {
     display: inline-flex;
     align-items: center;
@@ -6511,22 +6345,22 @@ Content-Type: ${safeType}\r
     background: #b3261e;
     color: #fff;
   }
-  .ks-inline-btn[data-variant="media"] {
-    width: 36px;
-    height: 36px;
+  .ks-inline-btn[data-variant="action"] {
+    width: 32px;
+    height: 32px;
     color: white;
     background: rgba(14, 17, 19, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.65);
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
   }
-  .ks-inline-btn[data-variant="media"]:is(:hover, :focus-visible) {
+  .ks-inline-btn[data-variant="action"]:is(:hover, :focus-visible) {
     background: #1269af;
     outline: 2px solid white;
   }
-  .ks-inline-btn[data-variant="media"][data-state="saved"] {
+  .ks-inline-btn[data-variant="action"][data-state="saved"] {
     background: #087449;
   }
-  .ks-inline-btn[data-variant="media"][data-state="error"] {
+  .ks-inline-btn[data-variant="action"][data-state="error"] {
     background: #b3261e;
   }
   .ks-inline-btn svg {
@@ -6667,10 +6501,7 @@ Content-Type: ${safeType}\r
       this.scanTimer = void 0;
       this.frameId = 0;
       this.pendingFrameScan = false;
-      this.overlays = null;
-      this.onScroll = () => {
-        if (!this.overlays) this.scheduleScan();
-      };
+      this.onScroll = () => this.scheduleScan();
       this.onPopState = () => this.scheduleScan();
       this.onMediaLoad = (event) => {
         if (event.target?.matches?.("img, video")) this.scheduleScan();
@@ -6712,11 +6543,8 @@ Content-Type: ${safeType}\r
       for (const entry of this.entries) {
         this.unmount(entry);
       }
-      this.overlays?.destroy();
-      this.overlays = null;
     }
     unmount(entry) {
-      this.overlays?.unmount(entry.control.host);
       entry.control.host.remove();
       this.mountedByContainer.delete(entry.target.container);
       this.entries.delete(entry);
@@ -6791,6 +6619,8 @@ Content-Type: ${safeType}\r
         try {
           const existing = this.mountedByContainer.get(target.container);
           if (existing && existing.control.host.isConnected) {
+            if (target.slot && existing.control.host.slot !== target.slot)
+              existing.control.host.slot = target.slot;
             existing.target = target;
             if (target.color) existing.control.setColor(target.color);
             this.syncEntry(existing, options, savedSnapshot);
@@ -6804,12 +6634,8 @@ Content-Type: ${safeType}\r
             onContextMenu: (x2, y) => this.onContextMenu(entry, x2, y)
           });
           entry.control = control;
-          if (target.variant === "media") {
-            this.overlays ??= new MediaOverlays();
-            this.overlays.mount(target.container, control.host);
-          } else {
-            target.container.append(control.host);
-          }
+          if (target.slot) control.host.slot = target.slot;
+          target.container.append(control.host);
           this.mountedByContainer.set(target.container, entry);
           this.entries.add(entry);
           this.syncEntry(entry, options, savedSnapshot);
@@ -6823,7 +6649,6 @@ Content-Type: ${safeType}\r
           this.unmount(entry);
         }
       }
-      this.overlays?.schedule();
     }
     syncEntry(entry, options = this.getOptions(), savedSnapshot) {
       if (entry.busy) return;
@@ -6844,7 +6669,7 @@ Content-Type: ${safeType}\r
         const hasVideo = items.some((item) => item.type === "video");
         const noun = count > 1 ? `${count} items` : hasVideo ? "video" : "image";
         const label = count > 1 || goesLocal ? `Save ${noun} to ${destLabel} (${menuHint})` : TITLES.idle;
-        const icon = entry.target.variant === "media" && goesLocal ? "download" : "idle";
+        const icon = entry.target.variant === "action" && goesLocal ? "download" : "idle";
         entry.control.setState("idle", label, icon);
       }
     }

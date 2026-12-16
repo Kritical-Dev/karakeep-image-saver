@@ -4,7 +4,6 @@
  * lightbox, replacing TwitterMediaHarvest's download button placement).
  */
 
-import { MediaOverlays } from "./media-overlays.js";
 import {
   getSavedSnapshot,
   isSaved,
@@ -23,6 +22,11 @@ const INLINE_STYLES = `
     align-items: center;
     justify-content: center;
     flex: none;
+  }
+  /* Both Reddit layouts project the host into a flex row. Keep it first
+     even when the available slot is at the opposite end of the row. */
+  :host([slot]) {
+    order: -1;
   }
   .ks-inline-btn {
     display: inline-flex;
@@ -94,22 +98,22 @@ const INLINE_STYLES = `
     background: #b3261e;
     color: #fff;
   }
-  .ks-inline-btn[data-variant="media"] {
-    width: 36px;
-    height: 36px;
+  .ks-inline-btn[data-variant="action"] {
+    width: 32px;
+    height: 32px;
     color: white;
     background: rgba(14, 17, 19, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.65);
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
   }
-  .ks-inline-btn[data-variant="media"]:is(:hover, :focus-visible) {
+  .ks-inline-btn[data-variant="action"]:is(:hover, :focus-visible) {
     background: #1269af;
     outline: 2px solid white;
   }
-  .ks-inline-btn[data-variant="media"][data-state="saved"] {
+  .ks-inline-btn[data-variant="action"][data-state="saved"] {
     background: #087449;
   }
-  .ks-inline-btn[data-variant="media"][data-state="error"] {
+  .ks-inline-btn[data-variant="action"][data-state="error"] {
     background: #b3261e;
   }
   .ks-inline-btn svg {
@@ -289,10 +293,7 @@ export class InlineManager {
     this.scanTimer = undefined;
     this.frameId = 0;
     this.pendingFrameScan = false;
-    this.overlays = null;
-    this.onScroll = () => {
-      if (!this.overlays) this.scheduleScan();
-    };
+    this.onScroll = () => this.scheduleScan();
     this.onPopState = () => this.scheduleScan();
     this.onMediaLoad = (event) => {
       if (event.target?.matches?.("img, video")) this.scheduleScan();
@@ -337,12 +338,9 @@ export class InlineManager {
     for (const entry of this.entries) {
       this.unmount(entry);
     }
-    this.overlays?.destroy();
-    this.overlays = null;
   }
 
   unmount(entry) {
-    this.overlays?.unmount(entry.control.host);
     entry.control.host.remove();
     this.mountedByContainer.delete(entry.target.container);
     this.entries.delete(entry);
@@ -433,6 +431,8 @@ export class InlineManager {
       try {
         const existing = this.mountedByContainer.get(target.container);
         if (existing && existing.control.host.isConnected) {
+          if (target.slot && existing.control.host.slot !== target.slot)
+            existing.control.host.slot = target.slot;
           existing.target = target;
           if (target.color) existing.control.setColor(target.color);
           this.syncEntry(existing, options, savedSnapshot);
@@ -448,12 +448,8 @@ export class InlineManager {
         });
         entry.control = control;
 
-        if (target.variant === "media") {
-          this.overlays ??= new MediaOverlays();
-          this.overlays.mount(target.container, control.host);
-        } else {
-          target.container.append(control.host);
-        }
+        if (target.slot) control.host.slot = target.slot;
+        target.container.append(control.host);
         this.mountedByContainer.set(target.container, entry);
         this.entries.add(entry);
         this.syncEntry(entry, options, savedSnapshot);
@@ -470,7 +466,6 @@ export class InlineManager {
         this.unmount(entry);
       }
     }
-    this.overlays?.schedule();
   }
 
   syncEntry(entry, options = this.getOptions(), savedSnapshot) {
@@ -511,7 +506,7 @@ export class InlineManager {
           ? `Save ${noun} to ${destLabel} (${menuHint})`
           : TITLES.idle;
       const icon =
-        entry.target.variant === "media" && goesLocal ? "download" : "idle";
+        entry.target.variant === "action" && goesLocal ? "download" : "idle";
       entry.control.setState("idle", label, icon);
     }
   }
