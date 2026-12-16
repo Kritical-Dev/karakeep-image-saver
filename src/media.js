@@ -13,6 +13,24 @@ export function variants(site, value) {
   const src = unescapeUrl(value);
   if (!kindOf(site, src)) return [];
   const url = asURL(src);
+  if (site === "bluesky" && url.hostname === "cdn.bsky.app")
+    return unique([src.replace("/feed_thumbnail/", "/feed_fullsize/"), src]);
+  if (site === "mastodon" && url.pathname.includes("/media_attachments/"))
+    return unique([src.replace("/small/", "/original/"), src]);
+  if (
+    site === "giphy" &&
+    /\/media\/[\w-]+\/[\w-]+\.(webp|gif)$/.test(url.pathname)
+  )
+    return unique([
+      src.replace(url.pathname, url.pathname.replace(/[^/]+$/, "giphy.gif")),
+      src,
+    ]);
+  if (site === "discord" && url.hostname === "media.discordapp.net") {
+    url.hostname = "cdn.discordapp.com";
+    for (const key of ["width", "height", "format", "quality"])
+      url.searchParams.delete(key);
+    return unique([url.href, src]);
+  }
   if (
     site === "reddit" &&
     url.hostname === "preview.redd.it" &&
@@ -73,7 +91,7 @@ export function dedupe(items) {
 }
 export function imageItem(site, img) {
   const formats = ["srcset", "data-srcset", "data-lazy-srcset"].flatMap((key) =>
-    (img.getAttribute(key) || "").split(",").map((v) => {
+    (img.getAttribute(key) || "").split(/,(?=\s|https?:\/\/)/i).map((v) => {
       const [url, width] = v.trim().split(/\s+/);
       return { url, width: parseFloat(width) || 0 };
     }),

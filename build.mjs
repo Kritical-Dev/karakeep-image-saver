@@ -17,12 +17,14 @@ const manifest = {
       data_collection_permissions: { required: ["none"] },
     },
   },
-  permissions: ["downloads", "storage"],
+  permissions: ["downloads", "storage", "menus"],
   host_permissions: [
-    ...matches,
-    ...[...Object.values(cdns).flat(), ...resolvers].map(
-      (h) => "https://" + h + "/*",
-    ),
+    ...new Set([
+      ...matches,
+      ...[...Object.values(cdns).flat(), ...resolvers].map(
+        (h) => "https://" + h + "/*",
+      ),
+    ]),
   ],
   icons: { 48: "icon.svg", 96: "icon.svg" },
   action: {

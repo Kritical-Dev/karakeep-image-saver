@@ -13,10 +13,25 @@ const post = {
   id: "abc",
   items: [{ kind: "image", urls: [url] }],
 };
-let send, changed, lookup, probes, downloads, db;
+let send, changed, lookup, probes, downloads, db, click, menu;
 const settings = { folders: { reddit: "Art" } };
 globalThis.browser = {
+  menus: {
+    create(options) {
+      menu = options;
+    },
+    onClicked: {
+      addListener(fn) {
+        click = fn;
+      },
+    },
+  },
   runtime: {
+    onInstalled: {
+      addListener(fn) {
+        fn();
+      },
+    },
     onMessage: {
       addListener: (fn) => {
         send = fn;
@@ -167,4 +182,31 @@ test("one failed gallery slide does not prevent later downloads", async () => {
   assert.equal(result.saved, 1);
   assert.equal(result.failed, 1);
   assert.equal(downloads[0].filename, "Art/Picture - abc-02.png");
+});
+
+test("only an explicit Firefox media-menu click can save an unlisted HTTPS file", async () => {
+  const info = {
+    menuItemId: menu.id,
+    mediaType: "image",
+    pageUrl: "https://community.example/post",
+    srcUrl: "https://cdn.example/photo.jpg",
+  };
+  assert.deepEqual(menu.contexts, ["image", "video"]);
+  for (const overrides of [
+    { menuItemId: "other" },
+    { mediaType: "audio" },
+    { pageUrl: "file:///local" },
+    { srcUrl: "javascript:alert(1)" },
+    { srcUrl: "blob:https://example.com/abc" },
+    { srcUrl: "https://username@host.example/img.jpg" },
+  ])
+    await click({ ...info, ...overrides });
+  assert.equal(downloads.length, 0);
+  assert.ok(
+    (await run({ ...post, items: [{ kind: "image", urls: [info.srcUrl] }] }))
+      .error,
+  );
+  await click(info);
+  assert.deepEqual(downloads, [{ url: info.srcUrl, saveAs: true }]);
+  assert.equal(probes.length, 0);
 });

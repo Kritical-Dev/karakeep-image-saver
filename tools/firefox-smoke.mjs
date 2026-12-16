@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
+import { checkNetworks } from "./network-smoke.mjs";
 
 const post =
   "https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/";
@@ -115,6 +116,7 @@ try {
   });
   console.log("Firefox", started.capabilities.browserVersion, addon);
   await checkXLayout();
+  await checkNetworks(js);
   await command("/url", { url: post });
   const button = () =>
     js(`const p=document.querySelector('shreddit-post#t3_1yl7fd5');

@@ -1,16 +1,20 @@
 import controlStyles from "./control.css";
 import { glyphs, icon } from "./icon.js";
 import { siteOf } from "./sites.js";
+import { networkPosts } from "./collect.js";
+import { networks } from "./networks.js";
 import { redditPosts } from "./reddit.js";
 import { instagramPosts, pins, tweets } from "./social.js";
 
 const site = siteOf(location.href);
-const collect = {
-  reddit: redditPosts,
-  x: tweets,
-  instagram: instagramPosts,
-  pinterest: pins,
-}[site];
+const collect =
+  {
+    reddit: redditPosts,
+    x: tweets,
+    instagram: instagramPosts,
+    pinterest: pins,
+  }[site] ||
+  (networks[site] && (() => networkPosts(site)));
 const entries = new Map();
 const marker = "data-social-download";
 let sequence = 0;
@@ -33,6 +37,7 @@ function mount(entry) {
   const oldReddit =
     site === "reddit" && entry.target.owner.matches(".thing.link");
   host.setAttribute(marker, oldReddit ? "old-reddit" : site);
+  host.toggleAttribute("data-feed-action", Boolean(networks[site]));
   if (slot) host.slot = slot;
   host.toggleAttribute("data-corner", Boolean(corner));
   const root = host.attachShadow({ mode: "closed" });
@@ -89,7 +94,9 @@ function scan() {
     current.add(owner);
     let entry = entries.get(owner);
     const key =
-      target.data.id || target.data.items[0]?.key || target.data.title;
+      target.data.id ||
+      target.data.items.map((i) => i.key).join("|") ||
+      target.data.title;
     if (!entry || entry.key !== key) {
       entry?.host?.remove();
       entry = {
@@ -134,7 +141,9 @@ function schedule() {
 }
 function visible() {
   return [...entries.values()].filter(({ target }) => {
-    const r = target.owner.getBoundingClientRect();
+    let r = target.owner.getBoundingClientRect();
+    if ((!r.height || !r.width) && target.media)
+      r = target.media.getBoundingClientRect();
     return (
       r.height > 0 &&
       r.width > 0 &&

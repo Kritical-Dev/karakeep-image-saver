@@ -1,5 +1,11 @@
 # Social Downloads
 
+## 1.1.0 — 2026-12-16
+
+- Added 26 site modules, bringing the total to 30. Each has a folder setting and participates in visible-post downloads.
+- Added a Firefox right-click command to save a selected HTTPS image or video on other sites.
+- Added browser tests for the new layouts and checks for media hosts, signed links and unsupported streams.
+
 ## 1.0.3 — 2026-12-16
 
 - Keep the X download button from making the action bar taller and leaving “Explain this post” above Bookmark.

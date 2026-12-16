@@ -1,3 +1,5 @@
+import { networks } from "./networks.js";
+
 export const domains = {
   reddit: ["reddit.com"],
   x: ["x.com", "twitter.com"],
@@ -31,9 +33,6 @@ export const names = {
   instagram: "Instagram",
   pinterest: "Pinterest",
 };
-export const matches = Object.values(domains)
-  .flat()
-  .map((host) => "https://*." + host + "/*");
 export function asURL(value) {
   try {
     const url = new URL(value);
@@ -68,6 +67,14 @@ export const cdns = {
   instagram: ["*.cdninstagram.com", "*.fbcdn.net"],
   x: ["pbs.twimg.com", "video.twimg.com"],
 };
+for (const [site, network] of Object.entries(networks)) {
+  domains[site] = network.domains;
+  names[site] = network.name;
+  cdns[site] = network.cdns;
+}
+export const matches = Object.values(domains)
+  .flat()
+  .map((host) => "https://*." + host + "/*");
 export const resolvers = ["api.redgifs.com", "cdn.syndication.twimg.com"];
 export function kindOf(site, value) {
   const url = asURL(value);
@@ -80,13 +87,37 @@ export function kindOf(site, value) {
   )
     return;
   if (
-    site === "instagram" &&
     host.endsWith(".fbcdn.net") &&
     !/^(?:scontent|video|instagram)/.test(host)
   )
     return;
   if (site === "x" && host === "pbs.twimg.com" && !path.startsWith("/media/"))
     return;
+  if (site === "discord" && !/^\/attachments\/\d+\/\d+\//.test(path)) return;
+  if (/\.(?:m3u8|mpd|m4s|ts)$/i.test(path)) return;
+  if (site === "bluesky" && host === "cdn.bsky.app")
+    return /^\/img\/feed_(?:thumbnail|fullsize)\/plain\/did:[\w.:%-]+\/[\w-]+(?:@(?:jpeg|png|webp|gif))?$/.test(
+      path,
+    )
+      ? "image"
+      : undefined;
+  if (site === "linkedin") {
+    if (
+      /^\/dms\/image\//.test(path) &&
+      !/profile|logo|cover|avatar/i.test(path)
+    )
+      return "image";
+    if (/^\/playlist\/vid\/.+\/mp4-/.test(path)) return "video";
+    return;
+  }
+  if (site === "youtube")
+    return /^\/[\w-]+(?:=.*)?$/.test(path) ? "image" : undefined;
+  if (site === "unsplash")
+    return /^\/photo-[\w-]+$/.test(path) ? "image" : undefined;
+  if (site === "tiktok" && url.searchParams.get("mime_type") === "video_mp4")
+    return "video";
+  if (site === "telegram" && /^\/file\/[\w-]+$/.test(path)) return "image";
+  if (site === "giphy" && !path.startsWith("/media/")) return;
   if (
     /\.(?:mp4|webm|m4v|mov)$/i.test(path) ||
     url.searchParams.get("format") === "mp4" ||

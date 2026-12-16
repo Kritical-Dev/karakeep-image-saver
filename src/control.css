@@ -157,3 +157,48 @@ button:disabled {
     }
   }
 }
+
+/* Additional networks share the row's text color and a compact footprint. */
+:host([data-feed-action]:not([data-corner])) {
+  height: min(1em, 19px);
+  align-items: center;
+  overflow: visible;
+}
+:host([data-feed-action]) button {
+  --size: 30px;
+  --icon: 18px;
+}
+:host([data-social-download="bluesky"]) button:enabled:hover {
+  color: #1686f3;
+}
+:host([data-social-download="mastodon"]) button:enabled:hover {
+  color: #858afa;
+}
+:host([data-social-download="threads"]) button {
+  --size: 36px;
+  --icon: 21px;
+}
+/* A few gallery sites stretch every child of a tile to the tile's size. */
+:host([data-feed-action][data-corner]) {
+  position: absolute !important;
+  inset: 8px auto auto 8px !important;
+  width: 32px !important;
+  height: 32px !important;
+  pointer-events: auto !important;
+}
+:host([data-feed-action][data-corner]) button {
+  --size: 32px;
+  color: white;
+  background: rgb(0 0 0 / 55%);
+}
+:host([data-feed-action][data-corner]) button:enabled:hover {
+  color: white;
+  background: rgb(0 0 0 / 78%);
+}
+:host([data-feed-action][data-corner]) svg {
+  color-scheme: dark;
+}
+/* Telegram puts its play target and duration above the entire video. */
+:host([data-social-download="telegram"][data-corner]) {
+  z-index: 8;
+}

@@ -75,7 +75,7 @@ async function refresh() {
   status.textContent = "";
   [tab] = await browser.tabs.query({ currentWindow: true, active: true });
   const site = siteOf(tab?.url);
-  el("site").textContent = names[site] || "Firefox";
+  el("site").textContent = names[site] || "Other sites";
   if (site) {
     el("sites").value = site;
     await changeSite();
@@ -89,7 +89,7 @@ async function refresh() {
   } catch {
     status.textContent = site
       ? "Reload this page to enable downloads. Check the extension’s site permissions if the issue continues."
-      : "Open Reddit, X, Instagram or Pinterest and allow access to the site.";
+      : "For a direct image or video, right-click it and choose “Save media with Social Downloads…” on an HTTPS page.";
   }
   draw();
 }
@@ -99,7 +99,9 @@ async function changeSite() {
   el("folder").value = folders[site] || site;
   el("saved").textContent = "";
 }
-for (const [site, name] of Object.entries(names))
+for (const [site, name] of Object.entries(names).sort((a, b) =>
+  a[1].localeCompare(b[1]),
+))
   el("sites").add(new Option(name, site));
 el("sites").onchange = changeSite;
 el("save").onclick = async () => {

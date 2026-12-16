@@ -1,9 +1,33 @@
-import { siteOf, kindOf } from "./sites.js";
+import { asURL, siteOf, kindOf } from "./sites.js";
 import { item, dedupe, pathFor, xMedia } from "./media.js";
 
 const active = new Map();
 const pending = new Map();
 let writes = Promise.resolve();
+
+// Only Firefox can supply this explicit context-menu selection. Never accept
+// arbitrary hosts through the content-script download message.
+const menuId = "save-direct-media";
+browser.runtime.onInstalled.addListener(() => {
+  browser.menus.create({
+    id: menuId,
+    title: "Save media with Social Downloads…",
+    contexts: ["image", "video"],
+    documentUrlPatterns: ["https://*/*"],
+    targetUrlPatterns: ["https://*/*"],
+  });
+});
+browser.menus.onClicked.addListener(async (info) => {
+  if (
+    info.menuItemId !== menuId ||
+    !["image", "video"].includes(info.mediaType)
+  )
+    return;
+  const src = asURL(info.srcUrl);
+  if (!src || !asURL(info.pageUrl)) return;
+  // Let Firefox select the filename and ask where to save this one file.
+  await browser.downloads.download({ url: src.href, saveAs: true });
+});
 
 async function json(url, headers = {}) {
   const res = await fetch(url, {
