@@ -4,6 +4,7 @@
  * lightbox, replacing TwitterMediaHarvest's download button placement).
  */
 
+import { MediaOverlays } from "./media-overlays.js";
 import {
   getSavedSnapshot,
   isSaved,
@@ -93,14 +94,23 @@ const INLINE_STYLES = `
     background: #b3261e;
     color: #fff;
   }
-  .ks-inline-btn[data-variant="compact"] {
-    width: 32px;
-    height: 32px;
-    margin-inline-end: 4px;
-    background: color-mix(in srgb, currentColor 12%, transparent);
+  .ks-inline-btn[data-variant="media"] {
+    width: 36px;
+    height: 36px;
+    color: white;
+    background: rgba(14, 17, 19, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
   }
-  .ks-inline-btn[data-variant="compact"]:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 2px currentColor;
+  .ks-inline-btn[data-variant="media"]:is(:hover, :focus-visible) {
+    background: #1269af;
+    outline: 2px solid white;
+  }
+  .ks-inline-btn[data-variant="media"][data-state="saved"] {
+    background: #087449;
+  }
+  .ks-inline-btn[data-variant="media"][data-state="error"] {
+    background: #b3261e;
   }
   .ks-inline-btn svg {
     width: 18.75px;
@@ -126,8 +136,7 @@ export function createInlineButton({
 }) {
   const host = document.createElement("div");
   host.setAttribute(INLINE_ATTR, "");
-  // `position:relative;z-index:5` keeps the inline button clickable above
-  // stretched card-link overlays (such as Reddit's `<a slot="full-post-link">`).
+  // Keep inline buttons clickable above stretched card links.
   host.style.cssText =
     "display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:4px;position:relative;z-index:5;pointer-events:auto;";
   if (color) {
@@ -280,8 +289,14 @@ export class InlineManager {
     this.scanTimer = undefined;
     this.frameId = 0;
     this.pendingFrameScan = false;
-    this.onScroll = () => this.scheduleScan();
+    this.overlays = null;
+    this.onScroll = () => {
+      if (!this.overlays) this.scheduleScan();
+    };
     this.onPopState = () => this.scheduleScan();
+    this.onMediaLoad = (event) => {
+      if (event.target?.matches?.("img, video")) this.scheduleScan();
+    };
   }
 
   start() {
@@ -300,6 +315,9 @@ export class InlineManager {
     }
     window.addEventListener("scroll", this.onScroll, { passive: true });
     window.addEventListener("popstate", this.onPopState);
+    for (const event of this.plugin.inlineEvents ?? []) {
+      document.addEventListener(event, this.onMediaLoad, true);
+    }
   }
 
   destroy() {
@@ -313,13 +331,18 @@ export class InlineManager {
     this.observer = null;
     window.removeEventListener("scroll", this.onScroll);
     window.removeEventListener("popstate", this.onPopState);
+    for (const event of this.plugin.inlineEvents ?? []) {
+      document.removeEventListener(event, this.onMediaLoad, true);
+    }
     for (const entry of this.entries) {
       this.unmount(entry);
     }
+    this.overlays?.destroy();
+    this.overlays = null;
   }
 
   unmount(entry) {
-    entry.stopObserving?.();
+    this.overlays?.unmount(entry.control.host);
     entry.control.host.remove();
     this.mountedByContainer.delete(entry.target.container);
     this.entries.delete(entry);
@@ -337,11 +360,12 @@ export class InlineManager {
       classifyMutations(records);
     if (!hasExternalChange) {
       // A site can remove just our button while leaving its container intact.
-      for (const record of records) {
-        const entry = this.mountedByContainer.get(record.target);
-        if (entry && !entry.control.host.isConnected) {
-          this.scheduleScan();
-          break;
+      if (records.some((record) => record.removedNodes?.length)) {
+        for (const entry of this.entries) {
+          if (!entry.control.host.isConnected) {
+            this.scheduleScan();
+            break;
+          }
         }
       }
       return;
@@ -424,16 +448,14 @@ export class InlineManager {
         });
         entry.control = control;
 
-        if (target.before) {
-          target.container.insertBefore(control.host, target.before);
+        if (target.variant === "media") {
+          this.overlays ??= new MediaOverlays();
+          this.overlays.mount(target.container, control.host);
         } else {
           target.container.append(control.host);
         }
         this.mountedByContainer.set(target.container, entry);
         this.entries.add(entry);
-        entry.stopObserving = target.observeMount?.(control.host, () =>
-          this.scheduleScan(),
-        );
         this.syncEntry(entry, options, savedSnapshot);
       } catch (error) {
         console.warn("[karakeep] failed to mount inline button", error);
@@ -448,6 +470,7 @@ export class InlineManager {
         this.unmount(entry);
       }
     }
+    this.overlays?.schedule();
   }
 
   syncEntry(entry, options = this.getOptions(), savedSnapshot) {
@@ -488,7 +511,7 @@ export class InlineManager {
           ? `Save ${noun} to ${destLabel} (${menuHint})`
           : TITLES.idle;
       const icon =
-        entry.target.variant === "compact" && goesLocal ? "download" : "idle";
+        entry.target.variant === "media" && goesLocal ? "download" : "idle";
       entry.control.setState("idle", label, icon);
     }
   }
@@ -507,7 +530,10 @@ export class InlineManager {
 
   pruneDisconnected() {
     for (const entry of this.entries) {
-      if (!entry.control.host.isConnected) {
+      if (
+        !entry.control.host.isConnected ||
+        entry.target.container.isConnected === false
+      ) {
         this.unmount(entry);
       }
     }

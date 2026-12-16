@@ -315,10 +315,6 @@ test("isEligibleRedditImage excludes blurred backdrops, avatars, and icons", () 
 });
 
 test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and Old Reddit posts", async () => {
-  const actionRow = {
-    getAttribute: (attr) => (attr === "data-testid" ? "action-row" : null),
-    querySelector: () => null,
-  };
   const slide1Img = {
     currentSrc: "https://preview.redd.it/gal-v0-aaa111.jpg?width=640",
     alt: "Slide 1",
@@ -342,23 +338,16 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
   };
   const carousel = {
     querySelectorAll: (sel) =>
-      sel === "ul li"
+      sel === "img"
         ? [
-            {
-              querySelector: () => slide1Img,
-              querySelectorAll: () => [slide1Img],
-            },
-            {
-              querySelector: () => slide2Img,
-              querySelectorAll: () => [slide2Img],
-            },
+            slide1Img,
+            slide2Img,
+            { ...slide1Img },
+            { ...slide2Img, id: "background" },
           ]
         : [],
   };
   const galleryPost = {
-    shadowRoot: {
-      querySelector: (sel) => (sel.includes("action-row") ? actionRow : null),
-    },
     getAttribute: (attr) => {
       if (attr === "id") return "t3_gal1";
       if (attr === "permalink") return "/r/pics/comments/gal1/my_gallery/";
@@ -370,10 +359,6 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
     querySelectorAll: () => [],
   };
 
-  const vidActionRow = {
-    getAttribute: (attr) => (attr === "data-testid" ? "action-row" : null),
-    querySelector: () => null,
-  };
   const packagedMp4 =
     "https://packaged-media.redd.it/vid9/pb/m2-res_1080p.mp4?v=1";
   const player = {
@@ -395,10 +380,6 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
     querySelectorAll: () => [],
   };
   const videoPost = {
-    shadowRoot: {
-      querySelector: (sel) =>
-        sel.includes("action-row") ? vidActionRow : null,
-    },
     getAttribute: (attr) => {
       if (attr === "id") return "t3_vid9";
       if (attr === "permalink") return "/r/videos/comments/vid9/clip/";
@@ -409,7 +390,6 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
     querySelectorAll: () => [],
   };
 
-  const oldButtons = { querySelector: () => null };
   const oldThing = {
     getAttribute: (attr) => {
       if (attr === "data-fullname") return "t3_old7";
@@ -420,7 +400,6 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
       return null;
     },
     querySelector: (sel) => {
-      if (sel === "ul.flat-list.buttons") return oldButtons;
       if (sel === "a.title") return { textContent: "Pencil Sketch" };
       return null;
     },
@@ -437,6 +416,11 @@ test("reddit.findInlineTargets handles Shreddit galleries, packaged videos, and 
 
   const targets = reddit.findInlineTargets(fakeDoc);
   assert.equal(targets.length, 3);
+
+  assert.equal(targets[0].container, carousel);
+  assert.equal(targets[1].container, player);
+  assert.equal(targets[2].container, oldThing);
+  assert.ok(targets.every((t) => t.variant === "media"));
 
   const galleryItems = targets[0].getMediaItems();
   assert.equal(galleryItems.length, 2);
@@ -657,10 +641,6 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
   assert.equal(gifCalls, 2);
 
   // Shreddit RedGIFs embed target resolves directly through the plugin.
-  const actionRow = {
-    getAttribute: (attr) => (attr === "data-testid" ? "action-row" : null),
-    querySelector: () => null,
-  };
   const embedEl = {
     getAttribute: (attr) =>
       attr === "html"
@@ -668,9 +648,6 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
         : null,
   };
   const rgPost = {
-    shadowRoot: {
-      querySelector: (sel) => (sel.includes("action-row") ? actionRow : null),
-    },
     getAttribute: (attr) => {
       if (attr === "id") return "t3_rg1";
       if (attr === "permalink") return "/r/gifs/comments/rg1/test/";
@@ -721,35 +698,7 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
   clearRedditPostCache();
 });
 
-test("Reddit comments pages use the header menu even when the action row is inaccessible", () => {
-  const menuGroup = {};
-  const menu = { parentElement: menuGroup };
-  const header = {
-    id: "pdp-credit-bar",
-    querySelector: (selector) =>
-      selector === "shreddit-post-overflow-menu" ? menu : null,
-  };
-  const post = {
-    getAttribute: (attr) =>
-      attr === "content-href" ? "https://i.redd.it/jt9hyb0cgn7i1.png" : null,
-    querySelector: (selector) =>
-      selector.includes("credit-bar") ? header : null,
-    get shadowRoot() {
-      throw new Error("inaccessible action row");
-    },
-  };
-  const targets = reddit.findInlineTargets({
-    querySelectorAll: (selector) =>
-      selector === "shreddit-post" ? [post] : [],
-  });
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0].container, menuGroup);
-  assert.equal(targets[0].before, menu);
-  assert.equal(targets[0].variant, "compact");
-  assert.equal(targets[0].getMediaItems()[0].key, "reddit:media/jt9hyb0cgn7i1");
-});
-
-test("Reddit feed mounts by Share after hydration and recovers from shadow row replacement", async (t) => {
+test("Warframe post tracks the displayed image through replacement without reading Reddit controls", () => {
   const original = "https://i.redd.it/jt9hyb0cgn7i1.png";
   const preview =
     "https://preview.redd.it/i-went-to-test-new-cascade-its-a-troll-mode-v0-jt9hyb0cgn7i1.png?width=640&auto=webp";
@@ -766,80 +715,44 @@ test("Reddit feed mounts by Share after hydration and recovers from shadow row r
     currentSrc: preview,
     naturalWidth: 640,
     naturalHeight: 361,
-    closest: (sel) => (sel === "shreddit-post" ? post : null),
+    localName: "img",
+    getBoundingClientRect: () => ({ width: 640, height: 361 }),
+    closest: (sel) =>
+      sel.includes("shreddit-post")
+        ? post
+        : sel.includes("post-media-container")
+          ? frame
+          : null,
   };
-  const credit = { querySelector: () => null };
-  const share = {};
-  const row = {
-    querySelector: (sel) =>
-      sel.includes('slot[name="share-button"]') ? share : null,
-  };
-  let currentRow = null;
-  const root = {
-    querySelector: (sel) => (sel.includes("action-row") ? currentRow : null),
-  };
+  const images = [
+    { ...photo, className: "post-background-image-filter" },
+    {
+      ...photo,
+      currentSrc: original,
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    },
+    photo,
+  ];
+  let frame = { querySelectorAll: () => images };
   const post = {
+    get shadowRoot() {
+      throw new Error("inaccessible post controls");
+    },
     getAttribute: (name) => attrs[name],
-    querySelector: (sel) => (sel.includes("credit-bar") ? credit : null),
-    querySelectorAll: (sel) =>
-      sel === "img"
-        ? [{ ...photo, className: "post-background-image-filter" }, photo]
-        : [],
+    querySelector: (sel) =>
+      sel.includes("post-media-container") ? frame : null,
+    querySelectorAll: (sel) => (sel === "img" ? images : []),
   };
   const scan = () =>
     reddit.findInlineTargets({
-      querySelectorAll: (sel) => (sel === "shreddit-post" ? [post] : []),
+      querySelectorAll: (sel) =>
+        sel === "shreddit-post" ? [post] : sel.startsWith("img") ? images : [],
     });
-  let notify;
-  let watching;
-  let define;
-  const defined = new Promise((resolve) => {
-    define = resolve;
-  });
-  const oldObserver = globalThis.MutationObserver;
-  const oldRegistry = globalThis.customElements;
-  t.after(() => {
-    if (oldObserver === undefined) delete globalThis.MutationObserver;
-    else globalThis.MutationObserver = oldObserver;
-    if (oldRegistry === undefined) delete globalThis.customElements;
-    else globalThis.customElements = oldRegistry;
-  });
-  globalThis.customElements = { whenDefined: () => defined };
-  globalThis.MutationObserver = class {
-    constructor(cb) {
-      notify = cb;
-    }
-    observe(target) {
-      watching = target;
-    }
-    disconnect() {
-      watching = null;
-    }
-  };
-
-  const [fallback] = scan();
-  assert.equal(fallback.container, credit);
-  let rescans = 0;
-  const onChange = () => rescans++;
-  const stop = fallback.observeMount(
-    { isConnected: true, getRootNode: () => null },
-    onChange,
-  );
-  post.shadowRoot = root;
-  define();
-  await defined;
-  assert.equal(watching, root);
-  assert.equal(rescans, 0);
-  currentRow = row;
-  notify();
-  assert.equal(rescans, 1);
-  stop();
-  assert.equal(watching, null);
-
-  const [target] = scan();
-  assert.equal(target.container, row);
-  assert.equal(target.before, share);
-  const [item] = target.getMediaItems();
+  const targets = scan();
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].container, frame);
+  assert.equal(targets[0].variant, "media");
+  const [item] = targets[0].getMediaItems();
   assert.equal(item.key, "reddit:media/jt9hyb0cgn7i1");
   assert.deepEqual(item.candidates, [original, preview]);
   assert.equal(
@@ -850,17 +763,49 @@ test("Reddit feed mounts by Share after hydration and recovers from shadow row r
   assert.equal(item.meta.author, "TazFull");
   assert.deepEqual(reddit.getItemMeta(photo), item.meta);
 
-  const host = { isConnected: true, getRootNode: () => root };
-  const disconnect = target.observeMount(host, onChange);
-  notify(); // Vote count updates leave the button alone.
-  assert.equal(rescans, 1);
-  currentRow = { ...row };
-  host.isConnected = false;
-  notify();
-  assert.equal(rescans, 2);
-  assert.equal(scan()[0].container, currentRow);
-  disconnect();
-  assert.equal(watching, null);
+  frame = { ...frame };
+  assert.equal(scan()[0].container, frame);
+  frame = null;
+  assert.deepEqual(
+    scan().map((target) => target.container),
+    [photo],
+  );
+});
+
+test("media without post markup use their own original URLs and skip excluded images", () => {
+  const img = {
+    localName: "img",
+    src: "https://i.redd.it/example.png",
+    naturalWidth: 640,
+    naturalHeight: 320,
+  };
+  const video = {
+    localName: "video",
+    closest: () => null,
+    src: "https://v.redd.it/clip/DASH_720.mp4",
+    matches: (sel) => sel.includes("video"),
+  };
+  const nodes = [
+    img,
+    video,
+    { ...img, alt: "Community icon" },
+    { ...img, closest: (sel) => (sel.includes("aside") ? {} : null) },
+    { ...img, src: "https://example.org/image.png" },
+    { ...img, closest: (sel) => (sel.includes(".promoted") ? {} : null) },
+  ];
+  const doc = {
+    querySelectorAll: (sel) => (sel.startsWith("img") ? nodes : []),
+  };
+  const targets = reddit.findInlineTargets(doc);
+  assert.deepEqual(
+    targets.map((target) => target.container),
+    [img, video],
+  );
+  assert.deepEqual(
+    targets.map((t) => t.getMediaItems()[0].candidates),
+    [[img.src], [video.src]],
+  );
+  assert.equal(reddit.findInlineTargets(doc, { allowVideos: false }).length, 1);
 });
 
 test("lazy image placeholders use allowed responsive URLs once they appear", () => {
@@ -916,6 +861,7 @@ test("Reddit video links never download posters, manifests or video landing page
   }
   const mp4 = "https://v.redd.it/clip/DASH_720.mp4";
   player = { getAttribute: (key) => (key === "src" ? mp4 : null) };
+  assert.equal(reddit.findInlineTargets(doc)[0].container, player);
   assert.deepEqual(await video.resolveCandidates(), [mp4]);
   assert.deepEqual(target.getMediaItems()[0].candidates, [mp4]);
   player = null;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.13.2
+// @version      0.14.0
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -2520,19 +2520,9 @@
   var NATIVE_SAVE_DEDUPE_MS3 = 3e3;
   var MIN_MEDIA_DIMENSION2 = 150;
   var SHREDDIT_PLAYER_SELECTOR = "shreddit-player-2, shreddit-player-static-hlsjs, shreddit-player";
-  var SHREDDIT_ACTION_ROW_SELECTOR = [
-    '[data-testid="action-row"]',
-    ".shreddit-post-action-row",
-    '[slot="action-row"]'
-  ].join(", ");
-  var SHREDDIT_ACTION_SELECTOR = [
-    "shreddit-post-share-button",
-    'a[data-post-click-location="comments-button"]',
-    'button[data-post-click-location="comments-button"]',
-    '[name="comments-action-button"]',
-    'span[data-post-click-location="vote"]',
-    "award-button"
-  ].join(", ");
+  var MEDIA_SLOT = '[slot="post-media-container"]';
+  var POST_SELECTOR = "shreddit-post, .thing.link";
+  var SKIP_MEDIA = "aside, nav, #left-sidebar-container, shreddit-ad-post, shreddit-promoted-post, .promoted, .promotedlink, [slot='credit-bar'], [slot='post-flair'], [data-testid='post-avatar']";
   var AVATAR_ALT_PATTERN2 = /\b(?:avatar|icon|snoovatar)\s*$/i;
   var SAVE_MENU_LABEL = /^save(?:\s+post)?$/i;
   var UNSAVE_MENU_LABEL = /^(?:unsave|remove\s+from\s+saved)\b/i;
@@ -2548,7 +2538,8 @@
     for (const url of [
       img.currentSrc,
       img.src,
-      img.getAttribute?.("data-lazy-src")
+      img.getAttribute?.("data-lazy-src"),
+      img.getAttribute?.("data-src")
     ]) {
       if (isRedditImageUrl(url)) return url.trim();
     }
@@ -2558,7 +2549,7 @@
   }
   function getImgSrcset(img) {
     if (!img || typeof img !== "object") return "";
-    return img.getAttribute?.("srcset") || img.srcset || img.getAttribute?.("data-lazy-srcset") || "";
+    return img.getAttribute?.("srcset") || img.srcset || img.getAttribute?.("data-lazy-srcset") || img.getAttribute?.("data-srcset") || "";
   }
   function isEligibleRedditImage(img) {
     if (!img || typeof img !== "object") return false;
@@ -2642,84 +2633,6 @@
       noiseTitles: reddit.noiseTitles
     });
   }
-  function findActionRowInRoot(searchRoot) {
-    if (!searchRoot || typeof searchRoot.querySelector !== "function") {
-      return null;
-    }
-    const row = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
-    if (row) return row;
-    const match = searchRoot.querySelector(SHREDDIT_ACTION_SELECTOR);
-    if (!match) return null;
-    const parent = match.parentElement;
-    if (parent && parent.parentElement && parent.children?.length === 1) {
-      return parent.parentElement;
-    }
-    return parent || null;
-  }
-  function observeShredditMount(post, host, rescan) {
-    let observer;
-    let stopped = false;
-    const watch = () => {
-      const root = post.shadowRoot;
-      if (stopped || !root || typeof MutationObserver !== "function") return;
-      const check = () => {
-        if (!host.isConnected || host.getRootNode() !== root && findActionRowInRoot(root)) {
-          rescan();
-        }
-      };
-      observer = new MutationObserver(check);
-      observer.observe(root, { childList: true, subtree: true });
-      check();
-    };
-    if (post.shadowRoot) {
-      watch();
-    } else {
-      globalThis.customElements?.whenDefined("shreddit-post").then(watch);
-    }
-    return () => {
-      stopped = true;
-      observer?.disconnect();
-    };
-  }
-  function findShredditActionBar(post) {
-    const fromShadow = findActionRowInRoot(post.shadowRoot);
-    if (fromShadow) return { container: fromShadow, variant: "ghost" };
-    const fromLight = findActionRowInRoot(post);
-    if (fromLight) return { container: fromLight, variant: "ghost" };
-    const creditBar = post.querySelector?.('[slot="credit-bar"]');
-    if (creditBar) return { container: creditBar, variant: "ghost" };
-    return { container: post, variant: "pill" };
-  }
-  function findShredditMount(post) {
-    const header = post.querySelector?.(':scope > [slot="credit-bar"]');
-    if (header && (header.id === "pdp-credit-bar" || post.querySelector?.(':scope > h1[slot="title"]'))) {
-      const menu = header.querySelector?.("shreddit-post-overflow-menu");
-      return {
-        container: menu?.parentElement || header,
-        before: menu,
-        variant: "compact"
-      };
-    }
-    const { container, variant } = findShredditActionBar(post);
-    return {
-      container,
-      variant,
-      before: container.querySelector?.(
-        ':scope > slot[name="share-button"], :scope > shreddit-post-share-button'
-      ),
-      observeMount: (host, rescan) => observeShredditMount(post, host, rescan)
-    };
-  }
-  function sampleActionIconColor2(actionBar) {
-    try {
-      const ref = actionBar.querySelector?.("button svg") || actionBar.querySelector?.("button") || actionBar.querySelector?.("a");
-      if (ref && typeof getComputedStyle === "function") {
-        return getComputedStyle(ref).color || void 0;
-      }
-    } catch {
-    }
-    return void 0;
-  }
   function collectPlayerDirectVideoUrls(player, post) {
     const urls = [];
     const seen = /* @__PURE__ */ new Set();
@@ -2735,7 +2648,15 @@
       add(url);
     }
     add(player?.getAttribute?.("src"));
-    const roots = [player || post, player?.shadowRoot].filter(Boolean);
+    add(player?.currentSrc);
+    add(player?.src);
+    for (const source of player?.querySelectorAll?.("source") || [])
+      add(source.src);
+    const roots = [player || post];
+    try {
+      if (player?.shadowRoot) roots.push(player.shadowRoot);
+    } catch {
+    }
     for (const scope of roots) {
       for (const video of scope.querySelectorAll?.("video") || []) {
         add(video.currentSrc);
@@ -2754,38 +2675,22 @@
     if (!carousel) return [];
     const images = [];
     const seen = /* @__PURE__ */ new Set();
-    const slides = carousel.querySelectorAll?.("ul li") || [];
-    for (const li of slides) {
-      const img = li.querySelector?.("figure img") || Array.from(li.querySelectorAll?.("img") || []).find(
-        isEligibleRedditImage
-      );
-      if (!img || !isEligibleRedditImage(img)) continue;
+    for (const img of carousel.querySelectorAll("img")) {
+      if (!isEligibleRedditImage(img)) continue;
       const key = normalizeRedditMediaUrl(getImgUrl(img));
-      if (!key || seen.has(key)) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
       images.push(img);
     }
     return images;
   }
   function findPrimaryShredditImage(post) {
-    const lightboxImg = post.querySelector?.(
-      "shreddit-media-lightbox-listener .lightboxed-content img"
-    );
-    if (lightboxImg && isEligibleRedditImage(lightboxImg)) {
-      return lightboxImg;
-    }
-    const lightboxFallback = post.querySelector?.(
-      "shreddit-media-lightbox-listener img"
-    );
-    if (lightboxFallback && isEligibleRedditImage(lightboxFallback)) {
-      return lightboxFallback;
-    }
     let best = null;
     let bestArea = -1;
     for (const img of post.querySelectorAll?.("img") || []) {
-      if (!isEligibleRedditImage(img)) continue;
-      const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
-      const area = Math.max(rect?.width || 0, img.naturalWidth || 0) * Math.max(rect?.height || 0, img.naturalHeight || 0);
+      if (img.closest?.(SKIP_MEDIA) || !isEligibleRedditImage(img)) continue;
+      const rect = img.getBoundingClientRect?.();
+      const area = rect ? rect.width * rect.height : (img.naturalWidth || 0) * (img.naturalHeight || 0);
       if (area > bestArea) {
         bestArea = area;
         best = img;
@@ -2836,7 +2741,7 @@
   }
   function collectRedditVideoItems(post, info, meta) {
     const readUrls = () => {
-      const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
+      const player = post.matches?.(SHREDDIT_PLAYER_SELECTOR + ", video") ? post : post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
       const urls = collectPlayerDirectVideoUrls(player, post);
       if (isRedditVideoUrl(info.contentHref) && !urls.includes(info.contentHref)) {
         urls.push(info.contentHref);
@@ -2893,7 +2798,9 @@
         };
       }).filter(Boolean);
     }
-    const primaryImg = findPrimaryShredditImage(post);
+    const primaryImg = findPrimaryShredditImage(
+      post.querySelector?.(MEDIA_SLOT) || post
+    );
     const extraUrls = isRedditMediaUrl(info.contentHref) ? [info.contentHref] : [];
     const mainUrl = primaryImg ? getImgUrl(primaryImg) : info.contentHref;
     if (!mainUrl || !isRedditMediaUrl(mainUrl)) return [];
@@ -2933,7 +2840,7 @@
       if (!allowVideos) return [];
       return [buildRedgifsVideoItem(redgifsId, info, meta)];
     }
-    if (domain === "v.redd.it" || isRedditVideoLink(info.contentHref)) {
+    if (domain === "v.redd.it" || hasShredditVideo(thing, info.contentHref)) {
       return allowVideos ? collectRedditVideoItems(thing, info, meta) : [];
     }
     if (isRedditMediaUrl(info.contentHref)) {
@@ -2976,6 +2883,115 @@
       return items;
     }
     return [];
+  }
+  function postMediaAnchor(post, isVideo) {
+    const frame = post.querySelector?.(MEDIA_SLOT);
+    const content = isVideo ? post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) || post.querySelector?.('video, shreddit-embed, iframe[src*="redgifs.com"]') : post.querySelector?.("gallery-carousel");
+    for (const node of [frame, content]) {
+      if (!node) continue;
+      const rect = node.getBoundingClientRect?.();
+      if (!rect || rect.width && rect.height) return node;
+    }
+    const image = findPrimaryShredditImage(post);
+    if (image) {
+      const rect = image.getBoundingClientRect?.();
+      if (!rect || rect.width && rect.height) return image;
+    }
+    return post.querySelector?.("a.thumbnail") || post;
+  }
+  function looseMediaItems(node, options) {
+    const info = getImagePostInfo(node) || {
+      sourceUrl: typeof location === "undefined" ? "" : location.href,
+      title: node.alt || node.title || ""
+    };
+    const meta = buildRedditMeta(info);
+    if (node.localName !== "img") {
+      if (options.allowVideos === false) return [];
+      return collectRedditVideoItems(
+        node,
+        { ...info, contentHref: "", postId: void 0 },
+        meta
+      );
+    }
+    const src = getImgUrl(node);
+    if (!src) return [];
+    return [
+      {
+        type: "image",
+        key: normalizeRedditMediaUrl(src),
+        candidates: redditImageCandidates(src, getImgSrcset(node)),
+        title: formatPostTitle(info.title, info, node.alt),
+        sourceUrl: info.sourceUrl,
+        meta
+      }
+    ];
+  }
+  function findRedditMediaTargets(root, options) {
+    const targets = [];
+    const covered = /* @__PURE__ */ new Map();
+    const anchors = /* @__PURE__ */ new Set();
+    function add(container, read, getImages) {
+      if (anchors.has(container)) return;
+      anchors.add(container);
+      targets.push({
+        container,
+        variant: "media",
+        getImages,
+        getMediaItems: (opts) => read(opts ?? options)
+      });
+    }
+    for (const [selector, read, images] of [
+      ["shreddit-post", collectShredditMediaItems, collectShredditImages],
+      [
+        '.thing.link[data-fullname^="t3_"]',
+        collectOldRedditMediaItems,
+        (post) => Array.from(post.querySelectorAll(".expando img")).filter(
+          isEligibleRedditImage
+        )
+      ]
+    ]) {
+      for (const post of root.querySelectorAll(selector)) {
+        try {
+          if (post.closest?.(SKIP_MEDIA)) continue;
+          const items = read(post, options);
+          if (!items.length) continue;
+          const video = items[0].type === "video";
+          const anchor = postMediaAnchor(post, video);
+          add(
+            anchor,
+            (opts) => read(post, opts),
+            () => images(post)
+          );
+          covered.set(post, {
+            video,
+            keys: new Set(items.map((item) => item.key))
+          });
+        } catch (error) {
+          console.warn("[karakeep] could not read Reddit post", error);
+        }
+      }
+    }
+    for (const node of root.querySelectorAll(
+      `img, video, ${SHREDDIT_PLAYER_SELECTOR}`
+    )) {
+      if (anchors.has(node) || node.closest?.(SKIP_MEDIA)) continue;
+      const post = node.closest?.(POST_SELECTOR);
+      const group = covered.get(post);
+      const image = node.localName === "img";
+      if (group && (node.closest(MEDIA_SLOT) || node.closest("gallery-carousel") || !image && group.video))
+        continue;
+      if (image) {
+        if (!isEligibleRedditImage(node)) continue;
+        if (post && hasShredditVideo(post, post.getAttribute("content-href")) && !node.closest('[slot="text-body"]'))
+          continue;
+        if (group?.keys.has(normalizeRedditMediaUrl(getImgUrl(node)))) continue;
+      } else if (node.localName === "video" && node.closest(SHREDDIT_PLAYER_SELECTOR)) {
+        continue;
+      }
+      const read = (opts) => looseMediaItems(node, opts);
+      if (read(options).length) add(node, read, () => image ? [node] : []);
+    }
+    return targets;
   }
   function findNativeSavePost(event) {
     const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
@@ -3026,6 +3042,7 @@
   }
   var reddit = {
     id: "reddit",
+    inlineEvents: ["load", "loadedmetadata"],
     inlineAttributes: [
       "content-href",
       "post-type",
@@ -3033,10 +3050,15 @@
       "srcset",
       "data-lazy-src",
       "data-lazy-srcset",
+      "data-src",
+      "data-srcset",
+      "poster",
+      "slot",
+      "hidden",
       "packaged-media-json"
     ],
     label: "Reddit",
-    description: "Add a save button to Reddit posts (photos and galleries to Karakeep or local folder; videos always save locally).",
+    description: "Show a save icon over Reddit media. Photos and galleries use your selected destination. Videos save locally.",
     defaultListName: DEFAULT_REDDIT_LIST_NAME,
     defaultListIcon: DEFAULT_REDDIT_LIST_ICON,
     nativeSaveSyncLabel: `Also save post photos to Karakeep list "Reddit" when clicking Reddit's Save button`,
@@ -3067,52 +3089,7 @@
       return isEligibleRedditImage(img);
     },
     findInlineTargets(root, options = {}) {
-      const targets = [];
-      const seenContainers = /* @__PURE__ */ new Set();
-      for (const post of root.querySelectorAll("shreddit-post")) {
-        try {
-          const items = collectShredditMediaItems(post, options);
-          if (items.length === 0) continue;
-          const mount = findShredditMount(post);
-          if (seenContainers.has(mount.container)) continue;
-          seenContainers.add(mount.container);
-          targets.push({
-            ...mount,
-            getImages: () => collectShredditImages(post),
-            getMediaItems: (opts) => collectShredditMediaItems(post, opts ?? options),
-            // Vote icons can be white on a colored button in light mode.
-            color: "currentColor"
-          });
-        } catch (error) {
-          console.warn(
-            "[karakeep] skipped Reddit shreddit-post during scan",
-            error
-          );
-        }
-      }
-      for (const thing of root.querySelectorAll(
-        '.thing.link[data-fullname^="t3_"]'
-      )) {
-        try {
-          const actionBar = thing.querySelector("ul.flat-list.buttons");
-          if (!actionBar || seenContainers.has(actionBar)) continue;
-          const items = collectOldRedditMediaItems(thing, options);
-          if (items.length === 0) continue;
-          seenContainers.add(actionBar);
-          targets.push({
-            container: actionBar,
-            getImages: () => Array.from(thing.querySelectorAll?.(".expando img") || []).filter(
-              isEligibleRedditImage
-            ),
-            getMediaItems: (opts) => collectOldRedditMediaItems(thing, opts ?? options),
-            color: sampleActionIconColor2(actionBar),
-            variant: "ghost"
-          });
-        } catch (error) {
-          console.warn("[karakeep] skipped Old Reddit post during scan", error);
-        }
-      }
-      return targets;
+      return findRedditMediaTargets(root, options);
     },
     getTitleCandidates(img) {
       const info = getImagePostInfo(img);
@@ -3813,7 +3790,7 @@
       };
     });
   }
-  function sampleActionIconColor3(actionBar) {
+  function sampleActionIconColor2(actionBar) {
     try {
       const ref = actionBar.querySelector('[data-testid="bookmark"] svg') || actionBar.querySelector('[data-testid="like"] svg') || actionBar.querySelector("button svg");
       if (ref && typeof getComputedStyle === "function") {
@@ -3862,7 +3839,7 @@
             container: actionBar,
             getImages: () => collectArticleImages(article),
             getMediaItems: (opts) => collectArticleMediaItems(article, opts ?? options),
-            color: sampleActionIconColor3(actionBar)
+            color: sampleActionIconColor2(actionBar)
           });
         } catch (error) {
           console.warn("[karakeep] skipped tweet during scan", error);
@@ -3877,7 +3854,7 @@
             container: actionBar,
             getImages: () => collectModalImages(modal),
             getMediaItems: () => collectModalMediaItems(modal),
-            color: sampleActionIconColor3(actionBar)
+            color: sampleActionIconColor2(actionBar)
           });
         } catch (error) {
           console.warn("[karakeep] skipped modal during scan", error);
@@ -4233,6 +4210,103 @@
       throw new SaveError("other", "Karakeep returned an unexpected response");
     }
   }
+
+  // src/core/media-overlays.js
+  var SIZE = 36;
+  var INSET = 8;
+  function mediaPosition(rect, width, height, top = 0) {
+    const left = Math.max(rect.left, 0);
+    const right = Math.min(rect.right, width);
+    const start2 = Math.max(rect.top, top);
+    const end = Math.min(rect.bottom, height);
+    if (right - left < SIZE || end - start2 < SIZE) return null;
+    return {
+      x: Math.round(left + Math.min(INSET, (right - left - SIZE) / 2)),
+      y: Math.round(start2 + Math.min(INSET, (end - start2 - SIZE) / 2))
+    };
+  }
+  function positionFor(anchor, hosts) {
+    const rect = anchor.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const height = window.innerHeight;
+    let point = mediaPosition(rect, width, height);
+    if (!point || !document.elementsFromPoint) return point;
+    for (let pass = 0; point && pass < 3; pass++) {
+      const hit = document.elementsFromPoint(point.x + SIZE / 2, point.y + SIZE / 2).find((node) => !hosts.has(node));
+      if (!hit || anchor.contains(hit) || hit.contains(anchor)) return point;
+      const owner = anchor.closest("shreddit-post, .thing.link");
+      if (owner?.contains(hit) && hit.closest('[slot="full-post-link"]'))
+        return point;
+      let cover;
+      for (let node = hit; node; node = node.parentElement) {
+        const bounds = node.getBoundingClientRect();
+        if (bounds.top <= 0 && bounds.bottom > point.y + SIZE / 2) {
+          cover = bounds;
+          break;
+        }
+      }
+      if (!cover || cover.bottom >= height) return null;
+      point = mediaPosition(rect, width, height, cover.bottom);
+    }
+    return null;
+  }
+  var MediaOverlays = class {
+    constructor() {
+      this.hosts = /* @__PURE__ */ new Map();
+      this.frame = null;
+      this.schedule = () => {
+        if (this.frame !== null) return;
+        this.frame = window.requestAnimationFrame(() => {
+          this.frame = null;
+          this.update();
+        });
+      };
+      this.resize = typeof ResizeObserver === "function" ? new ResizeObserver(this.schedule) : null;
+      this.resize?.observe(document.body);
+      window.addEventListener("scroll", this.schedule, {
+        capture: true,
+        passive: true
+      });
+      window.addEventListener("resize", this.schedule);
+      document.addEventListener("fullscreenchange", this.schedule);
+    }
+    mount(anchor, host) {
+      host.style.cssText = "position:fixed;top:0;left:0;display:none;pointer-events:auto;z-index:2147483645;margin:0;padding:0;";
+      this.hosts.set(host, anchor);
+      this.resize?.observe(anchor);
+      document.body.append(host);
+    }
+    update() {
+      const placements = [];
+      for (const [host, anchor] of this.hosts) {
+        const point = anchor.isConnected ? positionFor(anchor, this.hosts) : null;
+        placements.push({ host, anchor, point });
+      }
+      for (const { host, anchor, point } of placements) {
+        if (!point) {
+          host.style.display = "none";
+          continue;
+        }
+        const parent = anchor.closest("dialog[open]") || document.body;
+        if (host.parentElement !== parent) parent.append(host);
+        host.style.transform = `translate(${point.x}px, ${point.y}px)`;
+        host.style.display = "inline-flex";
+      }
+    }
+    unmount(host) {
+      const anchor = this.hosts.get(host);
+      if (anchor) this.resize?.unobserve(anchor);
+      this.hosts.delete(host);
+    }
+    destroy() {
+      if (this.frame !== null) window.cancelAnimationFrame(this.frame);
+      this.resize?.disconnect();
+      window.removeEventListener("scroll", this.schedule, true);
+      window.removeEventListener("resize", this.schedule);
+      document.removeEventListener("fullscreenchange", this.schedule);
+      this.hosts.clear();
+    }
+  };
 
   // src/core/saved.js
   var SAVED_KEY = "karakeep.saved";
@@ -6437,14 +6511,23 @@ Content-Type: ${safeType}\r
     background: #b3261e;
     color: #fff;
   }
-  .ks-inline-btn[data-variant="compact"] {
-    width: 32px;
-    height: 32px;
-    margin-inline-end: 4px;
-    background: color-mix(in srgb, currentColor 12%, transparent);
+  .ks-inline-btn[data-variant="media"] {
+    width: 36px;
+    height: 36px;
+    color: white;
+    background: rgba(14, 17, 19, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
   }
-  .ks-inline-btn[data-variant="compact"]:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 2px currentColor;
+  .ks-inline-btn[data-variant="media"]:is(:hover, :focus-visible) {
+    background: #1269af;
+    outline: 2px solid white;
+  }
+  .ks-inline-btn[data-variant="media"][data-state="saved"] {
+    background: #087449;
+  }
+  .ks-inline-btn[data-variant="media"][data-state="error"] {
+    background: #b3261e;
   }
   .ks-inline-btn svg {
     width: 18.75px;
@@ -6584,8 +6667,14 @@ Content-Type: ${safeType}\r
       this.scanTimer = void 0;
       this.frameId = 0;
       this.pendingFrameScan = false;
-      this.onScroll = () => this.scheduleScan();
+      this.overlays = null;
+      this.onScroll = () => {
+        if (!this.overlays) this.scheduleScan();
+      };
       this.onPopState = () => this.scheduleScan();
+      this.onMediaLoad = (event) => {
+        if (event.target?.matches?.("img, video")) this.scheduleScan();
+      };
     }
     start() {
       this.scan();
@@ -6602,6 +6691,9 @@ Content-Type: ${safeType}\r
       }
       window.addEventListener("scroll", this.onScroll, { passive: true });
       window.addEventListener("popstate", this.onPopState);
+      for (const event of this.plugin.inlineEvents ?? []) {
+        document.addEventListener(event, this.onMediaLoad, true);
+      }
     }
     destroy() {
       this.cancelScheduledScan();
@@ -6614,12 +6706,17 @@ Content-Type: ${safeType}\r
       this.observer = null;
       window.removeEventListener("scroll", this.onScroll);
       window.removeEventListener("popstate", this.onPopState);
+      for (const event of this.plugin.inlineEvents ?? []) {
+        document.removeEventListener(event, this.onMediaLoad, true);
+      }
       for (const entry of this.entries) {
         this.unmount(entry);
       }
+      this.overlays?.destroy();
+      this.overlays = null;
     }
     unmount(entry) {
-      entry.stopObserving?.();
+      this.overlays?.unmount(entry.control.host);
       entry.control.host.remove();
       this.mountedByContainer.delete(entry.target.container);
       this.entries.delete(entry);
@@ -6633,11 +6730,12 @@ Content-Type: ${safeType}\r
     onMutations(records) {
       const { hasExternalChange, hasExternalAddition } = classifyMutations(records);
       if (!hasExternalChange) {
-        for (const record of records) {
-          const entry = this.mountedByContainer.get(record.target);
-          if (entry && !entry.control.host.isConnected) {
-            this.scheduleScan();
-            break;
+        if (records.some((record) => record.removedNodes?.length)) {
+          for (const entry of this.entries) {
+            if (!entry.control.host.isConnected) {
+              this.scheduleScan();
+              break;
+            }
           }
         }
         return;
@@ -6706,17 +6804,14 @@ Content-Type: ${safeType}\r
             onContextMenu: (x2, y) => this.onContextMenu(entry, x2, y)
           });
           entry.control = control;
-          if (target.before) {
-            target.container.insertBefore(control.host, target.before);
+          if (target.variant === "media") {
+            this.overlays ??= new MediaOverlays();
+            this.overlays.mount(target.container, control.host);
           } else {
             target.container.append(control.host);
           }
           this.mountedByContainer.set(target.container, entry);
           this.entries.add(entry);
-          entry.stopObserving = target.observeMount?.(
-            control.host,
-            () => this.scheduleScan()
-          );
           this.syncEntry(entry, options, savedSnapshot);
         } catch (error) {
           console.warn("[karakeep] failed to mount inline button", error);
@@ -6728,6 +6823,7 @@ Content-Type: ${safeType}\r
           this.unmount(entry);
         }
       }
+      this.overlays?.schedule();
     }
     syncEntry(entry, options = this.getOptions(), savedSnapshot) {
       if (entry.busy) return;
@@ -6748,7 +6844,7 @@ Content-Type: ${safeType}\r
         const hasVideo = items.some((item) => item.type === "video");
         const noun = count > 1 ? `${count} items` : hasVideo ? "video" : "image";
         const label = count > 1 || goesLocal ? `Save ${noun} to ${destLabel} (${menuHint})` : TITLES.idle;
-        const icon = entry.target.variant === "compact" && goesLocal ? "download" : "idle";
+        const icon = entry.target.variant === "media" && goesLocal ? "download" : "idle";
         entry.control.setState("idle", label, icon);
       }
     }
@@ -6765,7 +6861,7 @@ Content-Type: ${safeType}\r
     }
     pruneDisconnected() {
       for (const entry of this.entries) {
-        if (!entry.control.host.isConnected) {
+        if (!entry.control.host.isConnected || entry.target.container.isConnected === false) {
           this.unmount(entry);
         }
       }

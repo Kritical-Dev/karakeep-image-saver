@@ -38,19 +38,10 @@ const MIN_MEDIA_DIMENSION = 150;
 
 const SHREDDIT_PLAYER_SELECTOR =
   "shreddit-player-2, shreddit-player-static-hlsjs, shreddit-player";
-const SHREDDIT_ACTION_ROW_SELECTOR = [
-  '[data-testid="action-row"]',
-  ".shreddit-post-action-row",
-  '[slot="action-row"]',
-].join(", ");
-const SHREDDIT_ACTION_SELECTOR = [
-  "shreddit-post-share-button",
-  'a[data-post-click-location="comments-button"]',
-  'button[data-post-click-location="comments-button"]',
-  '[name="comments-action-button"]',
-  'span[data-post-click-location="vote"]',
-  "award-button",
-].join(", ");
+const MEDIA_SLOT = '[slot="post-media-container"]';
+const POST_SELECTOR = "shreddit-post, .thing.link";
+const SKIP_MEDIA =
+  "aside, nav, #left-sidebar-container, shreddit-ad-post, shreddit-promoted-post, .promoted, .promotedlink, [slot='credit-bar'], [slot='post-flair'], [data-testid='post-avatar']";
 const AVATAR_ALT_PATTERN = /\b(?:avatar|icon|snoovatar)\s*$/i;
 const SAVE_MENU_LABEL = /^save(?:\s+post)?$/i;
 const UNSAVE_MENU_LABEL = /^(?:unsave|remove\s+from\s+saved)\b/i;
@@ -74,6 +65,7 @@ function getImgUrl(img) {
     img.currentSrc,
     img.src,
     img.getAttribute?.("data-lazy-src"),
+    img.getAttribute?.("data-src"),
   ]) {
     if (isRedditImageUrl(url)) return url.trim();
   }
@@ -91,6 +83,7 @@ function getImgSrcset(img) {
     img.getAttribute?.("srcset") ||
     img.srcset ||
     img.getAttribute?.("data-lazy-srcset") ||
+    img.getAttribute?.("data-srcset") ||
     ""
   );
 }
@@ -253,111 +246,6 @@ function formatPostTitle(rawTitle, { subreddit, postId }, imgAlt) {
   });
 }
 
-function findActionRowInRoot(searchRoot) {
-  if (!searchRoot || typeof searchRoot.querySelector !== "function") {
-    return null;
-  }
-  const row = searchRoot.querySelector(SHREDDIT_ACTION_ROW_SELECTOR);
-  if (row) return row;
-  const match = searchRoot.querySelector(SHREDDIT_ACTION_SELECTOR);
-  if (!match) return null;
-  const parent = match.parentElement;
-  if (parent && parent.parentElement && parent.children?.length === 1) {
-    return parent.parentElement;
-  }
-  return parent || null;
-}
-
-// Document observers cannot see Reddit hydrating or replacing a shadow row.
-// Ignore routine vote/count updates while our control is still in the row.
-function observeShredditMount(post, host, rescan) {
-  let observer;
-  let stopped = false;
-  const watch = () => {
-    const root = post.shadowRoot;
-    if (stopped || !root || typeof MutationObserver !== "function") return;
-    const check = () => {
-      if (
-        !host.isConnected ||
-        (host.getRootNode() !== root && findActionRowInRoot(root))
-      ) {
-        rescan();
-      }
-    };
-    observer = new MutationObserver(check);
-    observer.observe(root, { childList: true, subtree: true });
-    check();
-  };
-  if (post.shadowRoot) {
-    watch();
-  } else {
-    globalThis.customElements?.whenDefined("shreddit-post").then(watch);
-  }
-  return () => {
-    stopped = true;
-    observer?.disconnect();
-  };
-}
-
-function findShredditActionBar(post) {
-  // 1. Shreddit renders its action row inside an open shadowRoot.
-  const fromShadow = findActionRowInRoot(post.shadowRoot);
-  if (fromShadow) return { container: fromShadow, variant: "ghost" };
-
-  // 2. Fallback to light DOM action row if present.
-  const fromLight = findActionRowInRoot(post);
-  if (fromLight) return { container: fromLight, variant: "ghost" };
-
-  // 3. Credit bar or post root fallback.
-  const creditBar = post.querySelector?.('[slot="credit-bar"]');
-  if (creditBar) return { container: creditBar, variant: "ghost" };
-
-  return { container: post, variant: "pill" };
-}
-
-function findShredditMount(post) {
-  // The comments page has a stable, slotted header outside the action row.
-  // Use the menu group so the author's name can still truncate on small screens.
-  const header = post.querySelector?.(':scope > [slot="credit-bar"]');
-  if (
-    header &&
-    (header.id === "pdp-credit-bar" ||
-      post.querySelector?.(':scope > h1[slot="title"]'))
-  ) {
-    const menu = header.querySelector?.("shreddit-post-overflow-menu");
-    return {
-      container: menu?.parentElement || header,
-      before: menu,
-      variant: "compact",
-    };
-  }
-
-  const { container, variant } = findShredditActionBar(post);
-  return {
-    container,
-    variant,
-    before: container.querySelector?.(
-      ':scope > slot[name="share-button"], :scope > shreddit-post-share-button',
-    ),
-    observeMount: (host, rescan) => observeShredditMount(post, host, rescan),
-  };
-}
-
-function sampleActionIconColor(actionBar) {
-  try {
-    const ref =
-      actionBar.querySelector?.("button svg") ||
-      actionBar.querySelector?.("button") ||
-      actionBar.querySelector?.("a");
-    if (ref && typeof getComputedStyle === "function") {
-      return getComputedStyle(ref).color || undefined;
-    }
-  } catch {
-    // Ignore computed-style errors in non-browser environments.
-  }
-  return undefined;
-}
-
 function collectPlayerDirectVideoUrls(player, post) {
   const urls = [];
   const seen = new Set();
@@ -377,7 +265,17 @@ function collectPlayerDirectVideoUrls(player, post) {
 
   // 2. Direct MP4 `src` on the player or nested `<video>` / `<source>` (light or shadow DOM).
   add(player?.getAttribute?.("src"));
-  const roots = [player || post, player?.shadowRoot].filter(Boolean);
+  add(player?.currentSrc);
+  add(player?.src);
+  for (const source of player?.querySelectorAll?.("source") || [])
+    add(source.src);
+  const roots = [player || post];
+  // Some userscript contexts cannot access the player shadow tree.
+  try {
+    if (player?.shadowRoot) roots.push(player.shadowRoot);
+  } catch {
+    // Light DOM and the post metadata are sufficient fallbacks.
+  }
   for (const scope of roots) {
     for (const video of scope.querySelectorAll?.("video") || []) {
       add(video.currentSrc);
@@ -399,49 +297,26 @@ function collectShredditGalleryImages(post) {
 
   const images = [];
   const seen = new Set();
-  const slides = carousel.querySelectorAll?.("ul li") || [];
-  for (const li of slides) {
-    // Prefer the primary `<figure> img` over blurred background images.
-    const img =
-      li.querySelector?.("figure img") ||
-      Array.from(li.querySelectorAll?.("img") || []).find(
-        isEligibleRedditImage,
-      );
-    if (!img || !isEligibleRedditImage(img)) continue;
+  for (const img of carousel.querySelectorAll("img")) {
+    if (!isEligibleRedditImage(img)) continue;
     const key = normalizeRedditMediaUrl(getImgUrl(img));
-    if (!key || seen.has(key)) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
     images.push(img);
   }
   return images;
 }
 
+// Prefer the displayed copy to a hidden full-size lightbox clone.
 function findPrimaryShredditImage(post) {
-  const lightboxImg = post.querySelector?.(
-    "shreddit-media-lightbox-listener .lightboxed-content img",
-  );
-  if (lightboxImg && isEligibleRedditImage(lightboxImg)) {
-    return lightboxImg;
-  }
-
-  const lightboxFallback = post.querySelector?.(
-    "shreddit-media-lightbox-listener img",
-  );
-  if (lightboxFallback && isEligibleRedditImage(lightboxFallback)) {
-    return lightboxFallback;
-  }
-
   let best = null;
   let bestArea = -1;
   for (const img of post.querySelectorAll?.("img") || []) {
-    if (!isEligibleRedditImage(img)) continue;
-    const rect =
-      typeof img.getBoundingClientRect === "function"
-        ? img.getBoundingClientRect()
-        : null;
-    const area =
-      Math.max(rect?.width || 0, img.naturalWidth || 0) *
-      Math.max(rect?.height || 0, img.naturalHeight || 0);
+    if (img.closest?.(SKIP_MEDIA) || !isEligibleRedditImage(img)) continue;
+    const rect = img.getBoundingClientRect?.();
+    const area = rect
+      ? rect.width * rect.height
+      : (img.naturalWidth || 0) * (img.naturalHeight || 0);
     if (area > bestArea) {
       bestArea = area;
       best = img;
@@ -506,7 +381,9 @@ function hasShredditVideo(post, href) {
 
 function collectRedditVideoItems(post, info, meta) {
   const readUrls = () => {
-    const player = post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
+    const player = post.matches?.(SHREDDIT_PLAYER_SELECTOR + ", video")
+      ? post
+      : post.querySelector?.(SHREDDIT_PLAYER_SELECTOR);
     const urls = collectPlayerDirectVideoUrls(player, post);
     if (
       isRedditVideoUrl(info.contentHref) &&
@@ -579,7 +456,9 @@ function collectShredditMediaItems(post, { allowVideos = true } = {}) {
   }
 
   // 4. Single image posts (`shreddit-media-lightbox-listener` / `content-href`).
-  const primaryImg = findPrimaryShredditImage(post);
+  const primaryImg = findPrimaryShredditImage(
+    post.querySelector?.(MEDIA_SLOT) || post,
+  );
   const extraUrls = isRedditMediaUrl(info.contentHref)
     ? [info.contentHref]
     : [];
@@ -629,7 +508,7 @@ function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
   }
 
   // 2. Reddit-hosted video.
-  if (domain === "v.redd.it" || isRedditVideoLink(info.contentHref)) {
+  if (domain === "v.redd.it" || hasShredditVideo(thing, info.contentHref)) {
     return allowVideos ? collectRedditVideoItems(thing, info, meta) : [];
   }
 
@@ -677,6 +556,142 @@ function collectOldRedditMediaItems(thing, { allowVideos = true } = {}) {
   }
 
   return [];
+}
+
+// The anchor is only a source of geometry. Nothing is inserted into the
+// post, its shadow tree, the media player or the surrounding link.
+function postMediaAnchor(post, isVideo) {
+  const frame = post.querySelector?.(MEDIA_SLOT);
+  const content = isVideo
+    ? post.querySelector?.(SHREDDIT_PLAYER_SELECTOR) ||
+      post.querySelector?.('video, shreddit-embed, iframe[src*="redgifs.com"]')
+    : post.querySelector?.("gallery-carousel");
+  for (const node of [frame, content]) {
+    if (!node) continue;
+    const rect = node.getBoundingClientRect?.();
+    if (!rect || (rect.width && rect.height)) return node;
+  }
+  // Collapsed Old Reddit entries and posts still loading their player can
+  // already have a usable media URL.
+  const image = findPrimaryShredditImage(post);
+  if (image) {
+    const rect = image.getBoundingClientRect?.();
+    if (!rect || (rect.width && rect.height)) return image;
+  }
+  return post.querySelector?.("a.thumbnail") || post;
+}
+
+function looseMediaItems(node, options) {
+  const info = getImagePostInfo(node) || {
+    sourceUrl: typeof location === "undefined" ? "" : location.href,
+    title: node.alt || node.title || "",
+  };
+  const meta = buildRedditMeta(info);
+  if (node.localName !== "img") {
+    if (options.allowVideos === false) return [];
+    return collectRedditVideoItems(
+      node,
+      { ...info, contentHref: "", postId: undefined },
+      meta,
+    );
+  }
+  const src = getImgUrl(node);
+  if (!src) return [];
+  return [
+    {
+      type: "image",
+      key: normalizeRedditMediaUrl(src),
+      candidates: redditImageCandidates(src, getImgSrcset(node)),
+      title: formatPostTitle(info.title, info, node.alt),
+      sourceUrl: info.sourceUrl,
+      meta,
+    },
+  ];
+}
+
+function findRedditMediaTargets(root, options) {
+  const targets = [];
+  const covered = new Map();
+  const anchors = new Set();
+  function add(container, read, getImages) {
+    if (anchors.has(container)) return;
+    anchors.add(container);
+    targets.push({
+      container,
+      variant: "media",
+      getImages,
+      getMediaItems: (opts) => read(opts ?? options),
+    });
+  }
+
+  for (const [selector, read, images] of [
+    ["shreddit-post", collectShredditMediaItems, collectShredditImages],
+    [
+      '.thing.link[data-fullname^="t3_"]',
+      collectOldRedditMediaItems,
+      (post) =>
+        Array.from(post.querySelectorAll(".expando img")).filter(
+          isEligibleRedditImage,
+        ),
+    ],
+  ]) {
+    for (const post of root.querySelectorAll(selector)) {
+      try {
+        if (post.closest?.(SKIP_MEDIA)) continue;
+        const items = read(post, options);
+        if (!items.length) continue;
+        const video = items[0].type === "video";
+        const anchor = postMediaAnchor(post, video);
+        add(
+          anchor,
+          (opts) => read(post, opts),
+          () => images(post),
+        );
+        covered.set(post, {
+          video,
+          keys: new Set(items.map((item) => item.key)),
+        });
+      } catch (error) {
+        console.warn("[karakeep] could not read Reddit post", error);
+      }
+    }
+  }
+
+  // Also handle standalone images, inline pictures, detached lightboxes and
+  // players that have no recognizable post markup. Never save a video poster.
+  for (const node of root.querySelectorAll(
+    `img, video, ${SHREDDIT_PLAYER_SELECTOR}`,
+  )) {
+    if (anchors.has(node) || node.closest?.(SKIP_MEDIA)) continue;
+    const post = node.closest?.(POST_SELECTOR);
+    const group = covered.get(post);
+    const image = node.localName === "img";
+    if (
+      group &&
+      (node.closest(MEDIA_SLOT) ||
+        node.closest("gallery-carousel") ||
+        (!image && group.video))
+    )
+      continue;
+    if (image) {
+      if (!isEligibleRedditImage(node)) continue;
+      if (
+        post &&
+        hasShredditVideo(post, post.getAttribute("content-href")) &&
+        !node.closest('[slot="text-body"]')
+      )
+        continue;
+      if (group?.keys.has(normalizeRedditMediaUrl(getImgUrl(node)))) continue;
+    } else if (
+      node.localName === "video" &&
+      node.closest(SHREDDIT_PLAYER_SELECTOR)
+    ) {
+      continue;
+    }
+    const read = (opts) => looseMediaItems(node, opts);
+    if (read(options).length) add(node, read, () => (image ? [node] : []));
+  }
+  return targets;
 }
 
 function findNativeSavePost(event) {
@@ -758,6 +773,7 @@ function findNativeSavePost(event) {
 
 export const reddit = {
   id: "reddit",
+  inlineEvents: ["load", "loadedmetadata"],
   inlineAttributes: [
     "content-href",
     "post-type",
@@ -765,11 +781,16 @@ export const reddit = {
     "srcset",
     "data-lazy-src",
     "data-lazy-srcset",
+    "data-src",
+    "data-srcset",
+    "poster",
+    "slot",
+    "hidden",
     "packaged-media-json",
   ],
   label: "Reddit",
   description:
-    "Add a save button to Reddit posts (photos and galleries to Karakeep or local folder; videos always save locally).",
+    "Show a save icon over Reddit media. Photos and galleries use your selected destination. Videos save locally.",
   defaultListName: DEFAULT_REDDIT_LIST_NAME,
   defaultListIcon: DEFAULT_REDDIT_LIST_ICON,
   nativeSaveSyncLabel:
@@ -807,63 +828,7 @@ export const reddit = {
   },
 
   findInlineTargets(root, options = {}) {
-    const targets = [];
-    const seenContainers = new Set();
-
-    // 1. Shreddit (`www.reddit.com`, `sh.reddit.com`, `new.reddit.com`).
-    for (const post of root.querySelectorAll("shreddit-post")) {
-      try {
-        const items = collectShredditMediaItems(post, options);
-        if (items.length === 0) continue;
-
-        const mount = findShredditMount(post);
-        if (seenContainers.has(mount.container)) continue;
-        seenContainers.add(mount.container);
-
-        targets.push({
-          ...mount,
-          getImages: () => collectShredditImages(post),
-          getMediaItems: (opts) =>
-            collectShredditMediaItems(post, opts ?? options),
-          // Vote icons can be white on a colored button in light mode.
-          color: "currentColor",
-        });
-      } catch (error) {
-        console.warn(
-          "[karakeep] skipped Reddit shreddit-post during scan",
-          error,
-        );
-      }
-    }
-
-    // 2. Old Reddit (`old.reddit.com`).
-    for (const thing of root.querySelectorAll(
-      '.thing.link[data-fullname^="t3_"]',
-    )) {
-      try {
-        const actionBar = thing.querySelector("ul.flat-list.buttons");
-        if (!actionBar || seenContainers.has(actionBar)) continue;
-        const items = collectOldRedditMediaItems(thing, options);
-        if (items.length === 0) continue;
-
-        seenContainers.add(actionBar);
-        targets.push({
-          container: actionBar,
-          getImages: () =>
-            Array.from(thing.querySelectorAll?.(".expando img") || []).filter(
-              isEligibleRedditImage,
-            ),
-          getMediaItems: (opts) =>
-            collectOldRedditMediaItems(thing, opts ?? options),
-          color: sampleActionIconColor(actionBar),
-          variant: "ghost",
-        });
-      } catch (error) {
-        console.warn("[karakeep] skipped Old Reddit post during scan", error);
-      }
-    }
-
-    return targets;
+    return findRedditMediaTargets(root, options);
   },
 
   getTitleCandidates(img) {

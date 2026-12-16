@@ -2,6 +2,12 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.14.0 — 2026-12-16
+
+### Changed
+- Reddit now shows an icon over the upper-left corner of supported images, galleries and videos. It follows the visible media as you scroll and works independently of the post menu and action row.
+- The script checks for media again when lazy images and video players load. It also detects supported standalone media and skips sidebar thumbnails.
+
 ## 0.13.2 — 2026-12-16
 
 ### Fixed

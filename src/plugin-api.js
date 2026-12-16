@@ -20,6 +20,7 @@
  * @property {(img: HTMLImageElement) => string} getSourcePageUrl
  * @property {(imageUrl: string) => string} getImageKey
  * @property {(img: HTMLImageElement) => MediaItemMeta} [getItemMeta]
+ * @property {string[]} [inlineEvents]         Image or video load events that trigger a rescan.
  * @property {string[]} [inlineAttributes]     Additional media attributes that trigger a rescan.
  * @property {(img: HTMLImageElement) => string[]} [getImageCandidates]
  * @property {(title: string) => string} [cleanTitle]       Strip site-specific title noise.
@@ -50,13 +51,11 @@
  * @property {MediaItemMeta} [meta]
  *
  * @typedef {Object} InlineTarget
- * @property {Element} container               Action bar / host element to append the button into.
- * @property {Element} [before]               Direct child to insert before.
- * @property {(host: Element, rescan: () => void) => () => void} [observeMount] Watch changes outside the document observer until unmount.
+ * @property {Element} container               Inline button parent, or the media element to track for overlays.
  * @property {() => HTMLImageElement[]} [getImages]
  * @property {(options?: { allowVideos?: boolean, allSlides?: boolean }) => InlineMediaItem[]} [getMediaItems]
  * @property {string} [color]                  Optional CSS color for the idle icon (matched to native icons).
- * @property {"ghost" | "pill" | "compact"} [variant]  Action bar icon, overlay pill, or compact icon button.
+ * @property {"ghost" | "pill" | "media"} [variant]  Action bar icon, overlay pill, or always-visible media overlay.
  */
 
 /** Fields the build and the runtime require on every plugin. */
