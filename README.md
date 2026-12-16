@@ -9,7 +9,7 @@ server, API key or external conversion program.
 1. Use desktop Firefox 142 or later. Disable the previous userscript if it
    is still installed so that you see only the extension’s controls.
 2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.0.1.xpi` or the generated
+   Add-on**. Select `dist/social-downloads-1.0.2.xpi` or the generated
    `dist/firefox/manifest.json`.
 3. Reload any tabs that were already open. If prompted, grant site access
    for the sites you use. Open Firefox’s Extensions menu and pin

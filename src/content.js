@@ -2,7 +2,7 @@ import controlStyles from "./control.css";
 import { glyphs, icon } from "./icon.js";
 import { siteOf } from "./sites.js";
 import { redditPosts } from "./reddit.js";
-import { instagramPosts, pins, tweets } from "./social.js";
+import { alignXHeaders, instagramPosts, pins, tweets } from "./social.js";
 
 const site = siteOf(location.href);
 const collect = {
@@ -82,6 +82,7 @@ async function save(entry, force = false) {
   }
 }
 function scan() {
+  if (site === "x") alignXHeaders();
   const current = new Set();
   for (const target of collect()) {
     const owner = target.owner;

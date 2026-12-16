@@ -1,5 +1,10 @@
 # Social Downloads
 
+## 1.0.2 — 2026-12-16
+
+- Correct small vertical offsets between X’s “Explain this post” icon and the adjacent More menu.
+- Wait for X’s post action bar before adding the download control so it stays out of header menus.
+
 ## 1.0.1 — 2026-12-16
 
 - Matched the download button to each site's controls and shared one download symbol across posts, the popup and the Firefox toolbar.

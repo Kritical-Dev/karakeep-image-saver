@@ -89,6 +89,61 @@ function quoted(media, tweet) {
     !nested?.closest('a[href*="/photo/"]')
   );
 }
+
+const shifts = new WeakMap();
+
+// Keep X's existing icon and click target. Only correct a small vertical
+// difference between neighboring Explain and More icons in the same post.
+export function alignXHeaders() {
+  const changes = [];
+  for (const icon of document.querySelectorAll(
+    'article :is([aria-label="Explain this post" i],[title="Explain this post" i],[aria-label="Grok actions" i]) svg',
+  )) {
+    const post = icon.closest("article");
+    const more = post.querySelector(
+      ':is([data-testid="caret"],[aria-label="More" i]) svg',
+    );
+    if (!more || more.closest("article") !== post) continue;
+    const previous = shifts.get(icon) || 0;
+    if (icon.style.translate !== (previous ? `0px ${previous}px` : ""))
+      continue;
+    const a = icon.getBoundingClientRect();
+    const b = more.getBoundingClientRect();
+    const distance = Math.abs(b.x + b.width / 2 - a.x - a.width / 2);
+    const delta = Math.round(
+      b.y + b.height / 2 - a.y - a.height / 2 + previous,
+    );
+    const shift =
+      a.width &&
+      b.width &&
+      distance >= 16 &&
+      distance <= 64 &&
+      Math.abs(delta) <= 8
+        ? delta
+        : 0;
+    if (shift !== previous) changes.push([icon, shift]);
+  }
+  for (const [icon, shift] of changes) {
+    icon.style.translate = shift ? `0px ${shift}px` : "";
+    shifts.set(icon, shift);
+  }
+}
+
+// X also groups header tools like Explain and More. Wait for a real action
+// bar, even when the post renders before its engagement buttons.
+function xActions(post) {
+  for (const row of post.querySelectorAll('[role="group"]')) {
+    if (post.matches("article") && quoted(row, post)) continue;
+    if (
+      row.id.endsWith("-counts") ||
+      row.querySelector(
+        '[data-testid="reply"],[data-testid="retweet"],[data-testid="like"],[data-testid="unlike"],button.x-engagement-button,button[aria-label$=". Reply" i]',
+      )
+    )
+      return row;
+  }
+  return null;
+}
 export function tweets() {
   const list = [];
   for (const tweet of document.querySelectorAll("article")) {
@@ -111,11 +166,8 @@ export function tweets() {
     const direct = video && videoItem("x", video.parentElement);
     if (direct) items.push(direct);
     if (!items.length && !(video && id)) continue;
-    const row =
-      tweet.querySelector("[data-testid=reply]")?.closest("[role=group]") ||
-      tweet.querySelector("[role=group]");
     list.push(
-      group(tweet, row, "x", id, title, items, {
+      group(tweet, xActions(tweet), "x", id, title, items, {
         needsVideo: Boolean(video && !direct && !items.length),
       }),
     );
@@ -129,16 +181,7 @@ export function tweets() {
     const id = location.pathname.match(/\/status\/(\d+)/)?.[1];
     const images = photoList("x", viewer);
     if (images.length)
-      list.push(
-        group(
-          viewer,
-          viewer.querySelector("[role=group]"),
-          "x",
-          id,
-          "Photo",
-          images,
-        ),
-      );
+      list.push(group(viewer, xActions(viewer), "x", id, "Photo", images));
   }
   return list;
 }
