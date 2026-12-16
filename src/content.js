@@ -1,3 +1,5 @@
+import controlStyles from "./control.css";
+import { glyphs, icon } from "./icon.js";
 import { siteOf } from "./sites.js";
 import { redditPosts } from "./reddit.js";
 import { instagramPosts, pins, tweets } from "./social.js";
@@ -12,12 +14,7 @@ const collect = {
 const entries = new Map();
 const marker = "data-social-download";
 let sequence = 0;
-const glyph = {
-  ready: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
-  busy: "M20 12a8 8 0 1 1-8-8",
-  done: "m4 12 5 5L20 6",
-  error: "M12 4v10m0 5v1",
-};
+
 function render(entry, state, label) {
   entry.state = state;
   entry.label = label;
@@ -27,44 +24,24 @@ function render(entry, state, label) {
   button.setAttribute("aria-label", label);
   button.disabled = state === "busy";
   button.dataset.state = state;
-  path.setAttribute("d", glyph[state]);
+  path.setAttribute("d", glyphs[state]);
 }
 function mount(entry) {
   const { container, slot, corner } = entry.target;
   if (!container) return;
   const host = document.createElement("span");
-  host.setAttribute(marker, "");
+  const oldReddit =
+    site === "reddit" && entry.target.owner.matches(".thing.link");
+  host.setAttribute(marker, oldReddit ? "old-reddit" : site);
   if (slot) host.slot = slot;
-  host.style.cssText =
-    "display:inline-flex;flex:none;align-items:center;vertical-align:middle;position:relative;margin:0 5px 0 0;z-index:4;pointer-events:auto;";
-  if (slot) host.style.order = "-1";
-  if (corner) host.style.cssText += "position:absolute;top:10px;left:10px;";
+  host.toggleAttribute("data-corner", Boolean(corner));
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
-  style.textContent = `
- button{display:grid;place-items:center;box-sizing:border-box;width:32px;height:32px;padding:0;border-radius:50%;border:1px solid #ffffff87;background:#162823;color:white;cursor:pointer;box-shadow:0 1px 3px #0003}
- button:hover,button:focus-visible{outline:2px solid #66d2ac;outline-offset:1px;background:#11634f}
- button[data-state=done]{background:#087352}
- button[data-state=error]{background:#ac3f2a}
- button:disabled{cursor:progress}
- svg{height:19px;width:19px}
- @media (prefers-reduced-motion:no-preference){button:disabled svg{animation:rotate 1s linear infinite}}
- @keyframes rotate{to{transform:rotate(360deg)}}
- `;
+  style.textContent = controlStyles;
   const button = document.createElement("button");
   button.type = "button";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  for (const [name, value] of Object.entries({
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": 2,
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-  }))
-    path.setAttribute(name, value);
-  svg.append(path);
+  const svg = icon();
+  const path = svg.firstElementChild;
   button.append(svg);
   root.append(style, button);
   for (const event of ["mousedown", "pointerdown", "mouseup", "pointerup"])
@@ -76,8 +53,8 @@ function mount(entry) {
   });
   Object.assign(entry, { button, path, host });
   render(entry, entry.state, entry.label);
-  if (corner) container.append(host);
-  else container.prepend(host);
+  if (site === "reddit" && !oldReddit) container.prepend(host);
+  else container.append(host);
 }
 async function save(entry, force = false) {
   if (entry.state === "busy") return { error: "Already downloading." };
@@ -133,8 +110,11 @@ function scan() {
       entry.host = null;
     }
     if (!entry.host) mount(entry);
-    else if (entry.host.slot !== (target.slot || ""))
-      entry.host.slot = target.slot || "";
+    else {
+      entry.host.toggleAttribute("data-corner", Boolean(target.corner));
+      if (entry.host.slot !== (target.slot || ""))
+        entry.host.slot = target.slot || "";
+    }
   }
   for (const [owner, entry] of entries) {
     if (!current.has(owner)) {

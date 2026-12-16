@@ -81,12 +81,16 @@ try {
  const el=hosts[0],row=p.shadowRoot?.querySelector('[data-testid="action-row"]');
  if(!row)return null;
  const b=el.getBoundingClientRect(),box=row.getBoundingClientRect();
- if(b.width<30||b.left<box.left||b.left-box.left>10||b.top<box.top||b.bottom>box.bottom)return null;
+ const vote=row.querySelector("button")?.getBoundingClientRect();
+ const gap=parseFloat(getComputedStyle(row).columnGap);
+ if(!vote||!Number.isFinite(gap)||b.width<30||b.width!==b.height)return null;
+ if(Math.abs(b.left-box.left)>1||Math.abs(b.top-vote.top)>1||Math.abs(b.height-vote.height)>1)return null;
+ if(Math.abs(vote.left-b.right-gap)>1)return null;
  const x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
  return document.elementFromPoint(x,y)===el?{x,y}:null;`);
   await until(
     button,
-    "one clickable icon at the beginning of the post action bar",
+    "one clickable icon aligned with the vote button and the native row gap",
   );
   await js(
     'document.querySelector("shreddit-post#t3_1yl7fd5 [data-social-download]").remove()',

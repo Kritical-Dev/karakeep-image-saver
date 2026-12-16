@@ -1,5 +1,10 @@
 # Social Downloads
 
+## 1.0.1 — 2026-12-16
+
+- Matched the download button to each site's controls and shared one download symbol across posts, the popup and the Firefox toolbar.
+- Removed extra spacing on Reddit and placed downloads after the native actions on X and Instagram.
+
 ## 1.0.0 — 2026-12-16
 
 - First Firefox extension release for local downloads from Reddit, X, Instagram and Pinterest.

@@ -1,0 +1,152 @@
+/* Keep page styles out of the button but inherit the site's palette. */
+:host {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  align-self: center;
+  vertical-align: middle;
+  margin: 0;
+  padding: 0;
+  line-height: 0;
+  color: inherit;
+  pointer-events: auto;
+  z-index: 1;
+}
+button {
+  --size: 32px;
+  --icon: 18px;
+  --hover: color-mix(in srgb, currentColor 10%, transparent);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: var(--size);
+  height: var(--size);
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 120ms,
+    color 120ms,
+    opacity 120ms;
+}
+svg {
+  width: var(--icon);
+  height: var(--icon);
+  display: block;
+}
+button:enabled:hover {
+  background: var(--hover);
+}
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+/* The two Reddit slots live at opposite ends of a flex row with its own gap. */
+:host([data-social-download="reddit"]) {
+  order: -1;
+  z-index: 4;
+}
+:host([data-social-download="reddit"]) button {
+  --hover: var(--color-secondary-background-hover, #dde3e6);
+  color: var(--color-secondary-onBackground, #0f1a1c);
+  background-color: var(--color-secondary-background, #e5ebee);
+}
+:host([data-social-download="reddit"]) button:enabled:hover {
+  background-color: var(--hover);
+}
+:host([data-social-download="old-reddit"]) button {
+  --size: 18px;
+  --icon: 14px;
+  color: #888;
+}
+:host([data-social-download="old-reddit"]) button:enabled:hover {
+  color: #369;
+}
+
+:host([data-social-download="x"]) button {
+  --size: 36px;
+  --icon: 19px;
+  color: var(--x-fg-secondary, #788692);
+}
+:host([data-social-download="x"]) button:enabled:hover {
+  color: #1d9bf0;
+  background: rgb(29 155 240 / 12%);
+}
+
+:host([data-social-download="instagram"]) button {
+  --size: 40px;
+  --icon: 24px;
+  --hover: transparent;
+}
+:host([data-social-download="instagram"]) button:enabled:hover {
+  opacity: 0.65;
+}
+:host([data-social-download="pinterest"]) button {
+  --size: 48px;
+  --icon: 24px;
+  border-radius: 16px;
+  color: var(--color-text-default, inherit);
+}
+:host([data-social-download="pinterest"]) path {
+  stroke-width: 2.3;
+}
+
+/* These controls are out of flow. They cannot add a row to a grid card. */
+:host([data-corner]) {
+  position: absolute;
+  inset: 8px auto auto 8px;
+  z-index: 4;
+}
+/* Align the visible glyph with Instagram's carousel badge, 8px from the edge. */
+:host([data-corner][data-social-download="instagram"]) {
+  inset: 0 auto auto 0;
+}
+:host([data-corner][data-social-download="instagram"]) button {
+  --size: 36px;
+  --icon: 20px;
+  color: white;
+}
+:host([data-corner][data-social-download="instagram"]) button:enabled:hover {
+  opacity: 1;
+  background: rgb(0 0 0 / 40%);
+}
+:host([data-corner][data-social-download="pinterest"]) button {
+  --size: 36px;
+  --icon: 20px;
+  border-radius: 12px;
+  color: #191919;
+  background: rgb(255 255 255 / 94%);
+}
+:host([data-corner][data-social-download="pinterest"]) button:enabled:hover {
+  background: #e9e9e9;
+}
+button[data-state="done"] svg {
+  color: light-dark(#08754c, #59d7a6);
+}
+button[data-state="error"] svg {
+  color: light-dark(#bd261b, #ff8279);
+}
+:host([data-corner][data-social-download="instagram"]) svg {
+  color-scheme: dark;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 85%));
+}
+:host([data-corner][data-social-download="pinterest"]) svg {
+  color-scheme: light;
+}
+button:disabled {
+  cursor: progress;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button:disabled svg {
+    animation: rotate 1s linear infinite;
+  }
+  @keyframes rotate {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}

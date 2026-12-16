@@ -1,3 +1,4 @@
+import { glyphs } from "./src/icon.js";
 import { build } from "esbuild";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -36,6 +37,7 @@ const dir = "dist/firefox";
 const output = await build({
   entryPoints: ["src/content.js", "src/background.js", "src/popup.js"],
   bundle: true,
+  loader: { ".css": "text" },
   format: "iife",
   outdir: dir,
   write: false,
@@ -47,7 +49,12 @@ const files = new Map([
 ]);
 for (const file of output.outputFiles)
   files.set(file.path.split("/").at(-1), Buffer.from(file.contents));
-for (const name of ["icon.svg", "popup.html", "popup.css"])
+const toolbarIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+ <rect x="1" y="1" width="46" height="46" rx="13" fill="#11634f"/>
+ <path d="${glyphs.ready}" transform="translate(6 6) scale(1.5)" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+files.set("icon.svg", Buffer.from(toolbarIcon));
+for (const name of ["popup.html", "popup.css"])
   files.set(name, await readFile("public/" + name));
 const archive = "social-downloads-" + version + ".xpi";
 const check = process.argv.includes("--check");

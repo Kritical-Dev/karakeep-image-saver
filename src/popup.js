@@ -1,3 +1,4 @@
+import { icon } from "./icon.js";
 import { names, siteOf } from "./sites.js";
 import { cleanName } from "./media.js";
 const el = (id) => document.getElementById(id);
@@ -5,17 +6,6 @@ let tab,
   posts = [],
   running = false;
 const status = el("status");
-function buttonIcon(done) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute(
-    "d",
-    done ? "M4 13l5 5L20 6" : "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
-  );
-  svg.append(path);
-  return svg;
-}
 function draw() {
   el("count").textContent = posts.length;
   el("all").disabled = running || !posts.some((post) => post.state !== "busy");
@@ -40,7 +30,7 @@ function draw() {
     btn.title = post.label;
     btn.setAttribute("aria-label", "Download " + title.textContent);
     btn.disabled = running || post.state === "busy";
-    btn.append(buttonIcon(post.state === "done"));
+    btn.append(icon(post.state));
     btn.addEventListener("click", (e) => save([post], e.shiftKey));
     text.append(title, caption);
     row.append(text, btn);

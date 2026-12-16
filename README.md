@@ -9,7 +9,7 @@ server, API key or external conversion program.
 1. Use desktop Firefox 142 or later. Disable the previous userscript if it
    is still installed so that you see only the extension’s controls.
 2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.0.0.xpi` or the generated
+   Add-on**. Select `dist/social-downloads-1.0.1.xpi` or the generated
    `dist/firefox/manifest.json`.
 3. Reload any tabs that were already open. If prompted, grant site access
    for the sites you use. Open Firefox’s Extensions menu and pin
@@ -22,7 +22,8 @@ See [distribution notes](DISTRIBUTION.md).
 
 ## Use it
 
-Click the download icon on a post. A green check indicates completion or an
+Look for the down arrow over a tray. It comes first in Reddit's action bar
+and follows the other actions on X and Instagram. A green check indicates completion or an
 existing download. Hover over a red icon to read the error. **Shift-click**
 to save another copy. Firefox’s download panel shows progress and lets you
 cancel transfers.
@@ -83,7 +84,8 @@ For an optional live check, install Firefox and put Mozilla’s
 set the `GECKODRIVER` environment variable. Run `npm run test:firefox`.
 This launches a temporary profile, visits the public
 [Warframe regression post](https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/),
-checks the button position and recovery after removal, and clicks it. The
+checks alignment and spacing beside the vote button, removes the download
+control, and clicks it once the extension restores it. The
 test verifies the resulting PNG dimensions and removes its test download.
 It depends on Reddit serving the post and the original image.
 
