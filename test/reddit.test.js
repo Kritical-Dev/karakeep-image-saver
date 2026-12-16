@@ -721,7 +721,35 @@ test("RedGIFs ID parsing, strict allowlists, guest token caching, and 401 refres
   clearRedditPostCache();
 });
 
-test("Warframe post mounts by Share after hydration and recovers from shadow row replacement", async (t) => {
+test("Reddit comments pages use the header menu even when the action row is inaccessible", () => {
+  const menuGroup = {};
+  const menu = { parentElement: menuGroup };
+  const header = {
+    id: "pdp-credit-bar",
+    querySelector: (selector) =>
+      selector === "shreddit-post-overflow-menu" ? menu : null,
+  };
+  const post = {
+    getAttribute: (attr) =>
+      attr === "content-href" ? "https://i.redd.it/jt9hyb0cgn7i1.png" : null,
+    querySelector: (selector) =>
+      selector.includes("credit-bar") ? header : null,
+    get shadowRoot() {
+      throw new Error("inaccessible action row");
+    },
+  };
+  const targets = reddit.findInlineTargets({
+    querySelectorAll: (selector) =>
+      selector === "shreddit-post" ? [post] : [],
+  });
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].container, menuGroup);
+  assert.equal(targets[0].before, menu);
+  assert.equal(targets[0].variant, "compact");
+  assert.equal(targets[0].getMediaItems()[0].key, "reddit:media/jt9hyb0cgn7i1");
+});
+
+test("Reddit feed mounts by Share after hydration and recovers from shadow row replacement", async (t) => {
   const original = "https://i.redd.it/jt9hyb0cgn7i1.png";
   const preview =
     "https://preview.redd.it/i-went-to-test-new-cascade-its-a-troll-mode-v0-jt9hyb0cgn7i1.png?width=640&auto=webp";

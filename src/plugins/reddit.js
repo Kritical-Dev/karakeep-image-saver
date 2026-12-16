@@ -315,6 +315,34 @@ function findShredditActionBar(post) {
   return { container: post, variant: "pill" };
 }
 
+function findShredditMount(post) {
+  // The comments page has a stable, slotted header outside the action row.
+  // Use the menu group so the author's name can still truncate on small screens.
+  const header = post.querySelector?.(':scope > [slot="credit-bar"]');
+  if (
+    header &&
+    (header.id === "pdp-credit-bar" ||
+      post.querySelector?.(':scope > h1[slot="title"]'))
+  ) {
+    const menu = header.querySelector?.("shreddit-post-overflow-menu");
+    return {
+      container: menu?.parentElement || header,
+      before: menu,
+      variant: "compact",
+    };
+  }
+
+  const { container, variant } = findShredditActionBar(post);
+  return {
+    container,
+    variant,
+    before: container.querySelector?.(
+      ':scope > slot[name="share-button"], :scope > shreddit-post-share-button',
+    ),
+    observeMount: (host, rescan) => observeShredditMount(post, host, rescan),
+  };
+}
+
 function sampleActionIconColor(actionBar) {
   try {
     const ref =
@@ -788,25 +816,17 @@ export const reddit = {
         const items = collectShredditMediaItems(post, options);
         if (items.length === 0) continue;
 
-        const { container, variant } = findShredditActionBar(post);
-        if (!container || seenContainers.has(container)) continue;
-        seenContainers.add(container);
+        const mount = findShredditMount(post);
+        if (seenContainers.has(mount.container)) continue;
+        seenContainers.add(mount.container);
 
         targets.push({
-          container,
-          // Keep the button with the actions, ahead of the auto-margin spacer
-          // and any clipped trailing controls on narrow post pages.
-          before: container.querySelector?.(
-            ':scope > slot[name="share-button"], :scope > shreddit-post-share-button',
-          ),
-          observeMount: (host, rescan) =>
-            observeShredditMount(post, host, rescan),
+          ...mount,
           getImages: () => collectShredditImages(post),
           getMediaItems: (opts) =>
             collectShredditMediaItems(post, opts ?? options),
           // Vote icons can be white on a colored button in light mode.
           color: "currentColor",
-          variant,
         });
       } catch (error) {
         console.warn(

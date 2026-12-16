@@ -32,6 +32,9 @@ import { hasGmStorage } from "./storage.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ICON_SPECS = {
+  download: {
+    paths: ["M12 3v12", "m7 10 5 5 5-5", "M4 15v5h16v-5"],
+  },
   idle: {
     paths: [
       "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z",

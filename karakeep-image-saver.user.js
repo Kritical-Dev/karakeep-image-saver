@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Karakeep: save images
 // @namespace    karakeep.image-saver
-// @version      0.13.1
+// @version      0.13.2
 // @license      AGPL-3.0-or-later
 // @description  Save images from supported sites to Karakeep or local folders with one click.
 // @homepageURL  https://github.com/Kritical-Dev/karakeep-image-saver
@@ -2690,6 +2690,26 @@
     if (creditBar) return { container: creditBar, variant: "ghost" };
     return { container: post, variant: "pill" };
   }
+  function findShredditMount(post) {
+    const header = post.querySelector?.(':scope > [slot="credit-bar"]');
+    if (header && (header.id === "pdp-credit-bar" || post.querySelector?.(':scope > h1[slot="title"]'))) {
+      const menu = header.querySelector?.("shreddit-post-overflow-menu");
+      return {
+        container: menu?.parentElement || header,
+        before: menu,
+        variant: "compact"
+      };
+    }
+    const { container, variant } = findShredditActionBar(post);
+    return {
+      container,
+      variant,
+      before: container.querySelector?.(
+        ':scope > slot[name="share-button"], :scope > shreddit-post-share-button'
+      ),
+      observeMount: (host, rescan) => observeShredditMount(post, host, rescan)
+    };
+  }
   function sampleActionIconColor2(actionBar) {
     try {
       const ref = actionBar.querySelector?.("button svg") || actionBar.querySelector?.("button") || actionBar.querySelector?.("a");
@@ -3053,22 +3073,15 @@
         try {
           const items = collectShredditMediaItems(post, options);
           if (items.length === 0) continue;
-          const { container, variant } = findShredditActionBar(post);
-          if (!container || seenContainers.has(container)) continue;
-          seenContainers.add(container);
+          const mount = findShredditMount(post);
+          if (seenContainers.has(mount.container)) continue;
+          seenContainers.add(mount.container);
           targets.push({
-            container,
-            // Keep the button with the actions, ahead of the auto-margin spacer
-            // and any clipped trailing controls on narrow post pages.
-            before: container.querySelector?.(
-              ':scope > slot[name="share-button"], :scope > shreddit-post-share-button'
-            ),
-            observeMount: (host, rescan) => observeShredditMount(post, host, rescan),
+            ...mount,
             getImages: () => collectShredditImages(post),
             getMediaItems: (opts) => collectShredditMediaItems(post, opts ?? options),
             // Vote icons can be white on a colored button in light mode.
-            color: "currentColor",
-            variant
+            color: "currentColor"
           });
         } catch (error) {
           console.warn(
@@ -5052,6 +5065,9 @@ Content-Type: ${safeType}\r
   // src/core/ui.js
   var SVG_NS = "http://www.w3.org/2000/svg";
   var ICON_SPECS = {
+    download: {
+      paths: ["M12 3v12", "m7 10 5 5 5-5", "M4 15v5h16v-5"]
+    },
     idle: {
       paths: [
         "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z",
@@ -6421,6 +6437,15 @@ Content-Type: ${safeType}\r
     background: #b3261e;
     color: #fff;
   }
+  .ks-inline-btn[data-variant="compact"] {
+    width: 32px;
+    height: 32px;
+    margin-inline-end: 4px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  .ks-inline-btn[data-variant="compact"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
   .ks-inline-btn svg {
     width: 18.75px;
     height: 18.75px;
@@ -6490,6 +6515,7 @@ Content-Type: ${safeType}\r
     shadow.append(style, button);
     let state = "idle";
     let lastLabel = TITLES.idle;
+    let icon = "idle";
     return {
       host,
       getState: () => state,
@@ -6498,13 +6524,15 @@ Content-Type: ${safeType}\r
           host.style.setProperty("--ks-inline-color", nextColor);
         }
       },
-      setState(nextState, message) {
+      setState(nextState, message, nextIcon = nextState) {
         const label = message || TITLES[nextState];
-        if (nextState === state && label === lastLabel) return;
-        if (nextState !== state) {
-          state = nextState;
-          button.dataset.state = nextState;
-          button.replaceChildren(createIcon(nextState));
+        if (nextState === state && label === lastLabel && nextIcon === icon)
+          return;
+        state = nextState;
+        button.dataset.state = nextState;
+        if (icon !== nextIcon) {
+          icon = nextIcon;
+          button.replaceChildren(createIcon(icon));
         }
         if (label !== lastLabel) {
           lastLabel = label;
@@ -6604,7 +6632,16 @@ Content-Type: ${safeType}\r
     }
     onMutations(records) {
       const { hasExternalChange, hasExternalAddition } = classifyMutations(records);
-      if (!hasExternalChange) return;
+      if (!hasExternalChange) {
+        for (const record of records) {
+          const entry = this.mountedByContainer.get(record.target);
+          if (entry && !entry.control.host.isConnected) {
+            this.scheduleScan();
+            break;
+          }
+        }
+        return;
+      }
       if (hasExternalAddition) {
         if (!this.frameId) {
           this.cancelScheduledScan();
@@ -6711,7 +6748,8 @@ Content-Type: ${safeType}\r
         const hasVideo = items.some((item) => item.type === "video");
         const noun = count > 1 ? `${count} items` : hasVideo ? "video" : "image";
         const label = count > 1 || goesLocal ? `Save ${noun} to ${destLabel} (${menuHint})` : TITLES.idle;
-        entry.control.setState("idle", label);
+        const icon = entry.target.variant === "compact" && goesLocal ? "download" : "idle";
+        entry.control.setState("idle", label, icon);
       }
     }
     syncAll({ resetErrors = false } = {}) {

@@ -93,6 +93,15 @@ const INLINE_STYLES = `
     background: #b3261e;
     color: #fff;
   }
+  .ks-inline-btn[data-variant="compact"] {
+    width: 32px;
+    height: 32px;
+    margin-inline-end: 4px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  .ks-inline-btn[data-variant="compact"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
   .ks-inline-btn svg {
     width: 18.75px;
     height: 18.75px;
@@ -175,6 +184,7 @@ export function createInlineButton({
 
   let state = "idle";
   let lastLabel = TITLES.idle;
+  let icon = "idle";
 
   return {
     host,
@@ -184,13 +194,15 @@ export function createInlineButton({
         host.style.setProperty("--ks-inline-color", nextColor);
       }
     },
-    setState(nextState, message) {
+    setState(nextState, message, nextIcon = nextState) {
       const label = message || TITLES[nextState];
-      if (nextState === state && label === lastLabel) return;
-      if (nextState !== state) {
-        state = nextState;
-        button.dataset.state = nextState;
-        button.replaceChildren(createIcon(nextState));
+      if (nextState === state && label === lastLabel && nextIcon === icon)
+        return;
+      state = nextState;
+      button.dataset.state = nextState;
+      if (icon !== nextIcon) {
+        icon = nextIcon;
+        button.replaceChildren(createIcon(icon));
       }
       if (label !== lastLabel) {
         lastLabel = label;
@@ -323,7 +335,17 @@ export class InlineManager {
   onMutations(records) {
     const { hasExternalChange, hasExternalAddition } =
       classifyMutations(records);
-    if (!hasExternalChange) return;
+    if (!hasExternalChange) {
+      // A site can remove just our button while leaving its container intact.
+      for (const record of records) {
+        const entry = this.mountedByContainer.get(record.target);
+        if (entry && !entry.control.host.isConnected) {
+          this.scheduleScan();
+          break;
+        }
+      }
+      return;
+    }
 
     if (hasExternalAddition) {
       if (!this.frameId) {
@@ -465,7 +487,9 @@ export class InlineManager {
         count > 1 || goesLocal
           ? `Save ${noun} to ${destLabel} (${menuHint})`
           : TITLES.idle;
-      entry.control.setState("idle", label);
+      const icon =
+        entry.target.variant === "compact" && goesLocal ? "download" : "idle";
+      entry.control.setState("idle", label, icon);
     }
   }
 

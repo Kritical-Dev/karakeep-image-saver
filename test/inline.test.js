@@ -242,8 +242,23 @@ test("InlineManager inserts before a native control and releases mount observers
   manager.scan();
   assert.equal(mounts, 1);
   const previous = inserted;
+  previous.nodeType = 1;
+  previous.hasAttribute = (name) => name === INLINE_ATTR;
+  let rescan;
+  globalThis.window.setTimeout = (cb) => {
+    rescan = cb;
+    return 1;
+  };
   previous.remove();
-  manager.scan();
+  manager.onMutations([
+    {
+      type: "childList",
+      target: target.container,
+      removedNodes: [previous],
+    },
+  ]);
+  assert.equal(typeof rescan, "function");
+  rescan();
   assert.notEqual(inserted, previous);
   assert.equal(mounts, 2);
   assert.equal(stops, 1);
@@ -252,4 +267,32 @@ test("InlineManager inserts before a native control and releases mount observers
   assert.equal(stops, 2);
   assert.equal(inserted.isConnected, false);
   assert.equal(manager.entries.size, 0);
+});
+
+test("compact post icons reflect the current destination, including local-only video", () => {
+  const manager = new InlineManager({ plugin: {} });
+  const target = {
+    variant: "compact",
+    getMediaItems: () => [{ type: "image", key: "photo" }],
+  };
+  let rendered;
+  const control = {
+    getState: () => "idle",
+    setState: (...args) => {
+      rendered = args;
+    },
+  };
+  manager.syncEntry({ control, target }, { mode: "local" }, {});
+  assert.equal(rendered[2], "download");
+  manager.syncEntry({ control, target }, { mode: "karakeep" }, {});
+  assert.equal(rendered[2], "idle");
+  target.getMediaItems = () => [{ type: "video", key: "clip" }];
+  manager.syncEntry({ control, target }, { mode: "karakeep" }, {});
+  assert.equal(rendered[2], "download");
+  manager.syncEntry(
+    { control, target },
+    { mode: "karakeep" },
+    { clip: { localPath: "saved.mp4" } },
+  );
+  assert.equal(rendered[0], "saved");
 });

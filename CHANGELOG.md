@@ -2,6 +2,12 @@
 
 All notable changes to **Karakeep: save images** are documented here.
 
+## 0.13.2 — 2026-12-16
+
+### Fixed
+- Reddit comments pages now put the icon beside the post header’s three-dot menu, independent of the controls in Reddit’s action row. Local downloads use a down arrow and Karakeep saves use a bookmark-plus.
+- The script restores a removed inline button even when the surrounding controls stay in place.
+
 ## 0.13.1 — 2026-12-16
 
 ### Fixed
