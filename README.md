@@ -9,7 +9,7 @@ server, API key or external conversion program.
 1. Use desktop Firefox 142 or later. Disable the previous userscript if it
    is still installed so that you see only the extension’s controls.
 2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.0.2.xpi` or the generated
+   Add-on**. Select `dist/social-downloads-1.0.3.xpi` or the generated
    `dist/firefox/manifest.json`.
 3. Reload any tabs that were already open. If prompted, grant site access
    for the sites you use. Open Firefox’s Extensions menu and pin
@@ -82,7 +82,8 @@ manifest, bundled scripts and popup assets go into the XPI.
 For an optional live check, install Firefox and put Mozilla’s
 [geckodriver](https://github.com/mozilla/geckodriver/releases) on PATH or
 set the `GECKODRIVER` environment variable. Run `npm run test:firefox`.
-This launches a temporary profile, visits the public
+This launches a temporary profile and checks X action-bar alignment and the
+download click area on a local test page. It then visits the public
 [Warframe regression post](https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/),
 checks alignment and spacing beside the vote button, removes the download
 control, and clicks it once the extension restores it. The

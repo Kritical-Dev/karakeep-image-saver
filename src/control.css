@@ -67,6 +67,13 @@ button:focus-visible {
   color: #369;
 }
 
+/* X mixes top-aligned and centered icons. Keep the full hit area centered
+   without letting the 36px button increase the action row's line height. */
+:host([data-social-download="x"]) {
+  height: min(1em, 19px);
+  align-items: center;
+  overflow: visible;
+}
 :host([data-social-download="x"]) button {
   --size: 36px;
   --icon: 19px;

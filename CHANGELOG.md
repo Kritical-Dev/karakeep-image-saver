@@ -1,5 +1,10 @@
 # Social Downloads
 
+## 1.0.3 — 2026-12-16
+
+- Keep the X download button from making the action bar taller and leaving “Explain this post” above Bookmark.
+- Removed the 1.0.2 header adjustment. The extension leaves X’s own icons untouched.
+
 ## 1.0.2 — 2026-12-16
 
 - Correct small vertical offsets between X’s “Explain this post” icon and the adjacent More menu.

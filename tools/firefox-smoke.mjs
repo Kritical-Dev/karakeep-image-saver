@@ -40,6 +40,48 @@ async function command(route, payload, method = payload ? "POST" : "GET") {
   return value;
 }
 const js = (script) => command("/execute/sync", { script, args: [] });
+
+// The signed-out X feed omits Explain. Exercise the bundled content script
+// on a local row with the same mix of top-aligned and centered controls.
+async function checkXLayout() {
+  const content = await readFile("dist/firefox/content.js", "utf8");
+  const result = await js(`
+    document.body.innerHTML = \`
+      <article style="padding:24px">
+        <a href="https://x.com/example/status/123"></a>
+        <div data-testid="videoPlayer"></div>
+        <div role="group" style="display:flex;font-size:15px">
+          <button data-testid="reply" style="border:0;padding:0;height:20px">Reply</button>
+          <div aria-label="Explain this post" style="display:flex;align-items:start">
+            <svg width="20" height="20"></svg>
+          </div>
+          <div data-testid="bookmark" style="display:flex;align-items:center">
+            <svg width="20" height="20"></svg>
+          </div>
+        </div>
+      </article>\`;
+    const row = document.querySelector('[role=group]');
+    const before = row.offsetHeight;
+    ((location, browser) => { ${content} })(
+      { href: "https://x.com/" }, { runtime: { onMessage: { addListener() {} } } }
+    );
+    const center = el => {
+      const r = el.getBoundingClientRect();
+      return r.y + r.height / 2;
+    };
+    const [explain, bookmark] = row.querySelectorAll('svg');
+    const host = row.querySelector('[data-social-download="x"]');
+    const r = host.getBoundingClientRect();
+    return {
+      growth: row.offsetHeight - before,
+      offset: center(bookmark) - center(explain),
+      clickable: [-16, 0, 16].every(dy =>
+        document.elementFromPoint(r.x + r.width / 2, center(bookmark) + dy) === host)
+    };`);
+  assert.deepEqual(result, { growth: 0, offset: 0, clickable: true });
+  console.log("Passed: X action row height, Explain alignment and click area");
+}
+
 async function until(read, description) {
   for (let pass = 0; pass < 80; pass++) {
     const result = await read();
@@ -72,6 +114,7 @@ try {
     temporary: true,
   });
   console.log("Firefox", started.capabilities.browserVersion, addon);
+  await checkXLayout();
   await command("/url", { url: post });
   const button = () =>
     js(`const p=document.querySelector('shreddit-post#t3_1yl7fd5');
