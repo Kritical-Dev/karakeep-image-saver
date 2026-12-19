@@ -32,8 +32,9 @@ export const names = {
   pinterest: "Pinterest",
 };
 export function asURL(value) {
+  if (!value) return;
   try {
-    const url = new URL(value);
+    const url = value instanceof URL ? value : new URL(value);
     if (
       url.protocol === "https:" &&
       !url.username &&

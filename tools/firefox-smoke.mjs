@@ -1,4 +1,5 @@
 // Run the built userscript in a fresh Firefox profile with local, offline posts.
+import { benchmark } from "./benchmark.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -80,7 +81,7 @@ async function command(route, payload, method = payload ? "POST" : "GET") {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(60000),
     },
   );
   const { value } = await res.json();
@@ -117,7 +118,9 @@ try {
   });
   session = started.sessionId;
   console.log("Firefox", started.capabilities.browserVersion);
-  for (const [i, c] of cases.entries()) {
+  let page = 0;
+  async function navigate() {
+    const i = page++;
     await command("/url", {
       url: "http://127.0.0.1:" + web.address().port + "/test" + i,
     });
@@ -128,6 +131,22 @@ try {
         ).catch(() => false),
       "fixture",
     );
+  }
+  if (process.argv.includes("--benchmark")) {
+    const previous = process.env.BASELINE;
+    if (previous)
+      await benchmark({
+        js,
+        command,
+        navigate,
+        cases,
+        script: await readFile(previous, "utf8"),
+        label: "baseline",
+      });
+    await benchmark({ js, command, navigate, cases, script, label: "current" });
+  }
+  for (const c of cases) {
+    await navigate();
     const attr = "[data-social-download]";
     await js(`
       document.body.innerHTML=${JSON.stringify(c.html)};
@@ -166,6 +185,78 @@ try {
       return {x:Math.round(x),y:Math.round(y)};
     `);
     await until(position, c.host + " initial placement");
+    // Append a subtree, hydrate it, recycle its source and remove it. Keep
+    // unrelated icons mounted through every step, including scroll bursts.
+    if (c.site !== "reddit" && !c.html.includes("cdn.fbsbx.com")) {
+      await js(`
+        window.original=document.querySelector("${attr}");
+        const extra=document.createElement("section");
+        extra.id="extra";
+        extra.innerHTML=${JSON.stringify(c.html)};
+        document.body.append(extra);
+        for(let i=0;i<10;i++)window.dispatchEvent(new Event("scroll"));
+      `);
+      await until(
+        () =>
+          js(
+            'return document.querySelectorAll("#extra [data-social-download]").length===1',
+          ),
+        "new subtree",
+      );
+      await js(
+        `const img=document.querySelector("#extra img");window.src=img.src;img.src="https://invalid.example/icon.jpg"`,
+      );
+      await until(
+        () =>
+          js('return !document.querySelector("#extra [data-social-download]")'),
+        "ineligible media removed",
+      );
+      await js('document.querySelector("#extra img").src=window.src');
+      await until(
+        () =>
+          js(
+            'return !!document.querySelector("#extra [data-social-download]")',
+          ),
+        "recycled card",
+      );
+      await js('document.getElementById("extra").remove()');
+      assert.ok(
+        await js(
+          'return window.original===document.querySelector("[data-social-download]")',
+        ),
+      );
+    }
+    if (c.site === "reddit") {
+      // Content can hydrate on an existing text-only card.
+      await js(`const post=document.createElement("shreddit-post");
+          post.id="t3_testnew";
+          document.body.append(post);
+          post.setAttribute("content-href","https://i.redd.it/late.png");`);
+      await until(
+        () =>
+          js(
+            'return document.querySelectorAll("#t3_testnew [data-social-download]").length===1',
+          ),
+        "late Reddit image",
+      );
+      await js(
+        'document.getElementById("t3_testnew").removeAttribute("content-href")',
+      );
+      await until(
+        () =>
+          js(
+            'return !document.querySelector("#t3_testnew [data-social-download]")',
+          ),
+        "Reddit image removed",
+      );
+    }
+    if (c.site === "x") {
+      await js(`const bar=document.querySelector('[role=group]');
+          const replacement=bar.cloneNode(true);
+          replacement.querySelector("[data-social-download]").remove();
+          bar.replaceWith(replacement);`);
+      await until(position, "X action bar redraw");
+    }
     await js(`document.querySelector("${attr}").remove()`);
     const point = await until(position, c.host + " remount");
     await command("/actions", {

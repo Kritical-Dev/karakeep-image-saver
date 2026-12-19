@@ -1,3 +1,4 @@
+import { observeFeed } from "./feed.js";
 import controlStyles from "./control.css";
 import { glyphs, icon } from "./icon.js";
 import { siteOf } from "./sites.js";
@@ -15,7 +16,7 @@ const collect = {
 }[site];
 const entries = new Map();
 const marker = "data-social-download";
-let panel;
+let panel, flushFeed;
 
 function render(entry, state, label) {
   entry.state = state;
@@ -29,6 +30,26 @@ function render(entry, state, label) {
   button.dataset.state = state;
   path.setAttribute("d", glyphs[state]);
 }
+// One parsed stylesheet for every button in this document. Some userscript
+// sandboxes do not allow adopting a sheet across realms.
+let sharedSheet;
+function styleControl(root) {
+  if (sharedSheet !== null) {
+    try {
+      if (!sharedSheet) {
+        sharedSheet = new CSSStyleSheet();
+        sharedSheet.replaceSync(controlStyles);
+      }
+      root.adoptedStyleSheets = [sharedSheet];
+      return;
+    } catch {
+      sharedSheet = null;
+    }
+  }
+  const style = document.createElement("style");
+  style.textContent = controlStyles;
+  root.append(style);
+}
 function mount(entry) {
   const { container, slot, corner } = entry.target;
   if (!container) return;
@@ -40,14 +61,13 @@ function mount(entry) {
   if (slot) host.slot = slot;
   host.toggleAttribute("data-corner", Boolean(corner));
   const root = host.attachShadow({ mode: "closed" });
-  const style = document.createElement("style");
-  style.textContent = controlStyles;
+  styleControl(root);
   const button = document.createElement("button");
   button.type = "button";
   const svg = icon();
   const path = svg.firstElementChild;
   button.append(svg);
-  root.append(style, button);
+  root.append(button);
   for (const event of ["mousedown", "pointerdown", "mouseup", "pointerup"])
     button.addEventListener(event, (e) => e.stopPropagation());
   button.addEventListener("click", (e) => {
@@ -61,6 +81,7 @@ function mount(entry) {
   else container.append(host);
 }
 async function save(entry, force = false) {
+  flushFeed();
   if (
     !entry.target.owner.isConnected ||
     entries.get(entry.target.owner) !== entry
@@ -74,7 +95,7 @@ async function save(entry, force = false) {
       throw new Error("Post changed. Refresh the list.");
     const result = await download(post, force, (index, count) => {
       entry.fileCount = count;
-      render(entry, "busy", "Downloading file " + index + " of " + count + "…");
+      render(entry, "busy", index + " of " + count + " processed…");
     });
     if (result.error) render(entry, "error", result.error + " Click to retry.");
     else
@@ -91,9 +112,21 @@ async function save(entry, force = false) {
     return { error: message };
   }
 }
-function scan() {
+function scan(roots = null) {
+  // Complete all DOM reads before mounting controls. Ignore descendants
+  // already covered by another changed subtree.
+  const dirty = roots && new Set(roots);
+  function covered(node) {
+    if (dirty.size === 1) return roots[0].contains(node);
+    if (dirty.size === 0) return false;
+    for (let n = node; n; n = n.parentElement) if (dirty.has(n)) return true;
+    return false;
+  }
+  const targets = dirty
+    ? roots.filter((n) => !covered(n.parentElement)).flatMap(collect)
+    : collect();
   const current = new Set();
-  for (const target of collect()) {
+  for (const target of targets) {
     const owner = target.owner;
     if (current.has(owner)) continue;
     current.add(owner);
@@ -128,20 +161,14 @@ function scan() {
     }
   }
   for (const [owner, entry] of entries) {
-    if (!current.has(owner)) {
+    if (
+      !current.has(owner) &&
+      (!owner.isConnected || !dirty || covered(owner))
+    ) {
       entry.host?.remove();
       entries.delete(owner);
     }
   }
-}
-let scheduled = false;
-function schedule() {
-  if (scheduled) return;
-  scheduled = true;
-  setTimeout(() => {
-    scheduled = false;
-    scan();
-  }, 115);
 }
 function visible() {
   return [...entries.values()].filter(({ target }) => {
@@ -159,10 +186,11 @@ function visible() {
   });
 }
 function start() {
+  flushFeed = observeFeed(site, scan);
   panel = createPanel(
     site,
-    () => {
-      scan();
+    (force) => {
+      flushFeed(force);
       return visible();
     },
     save,
@@ -191,49 +219,6 @@ function start() {
     },
     true,
   );
-  const observer = new MutationObserver((records) => {
-    if (
-      records.some(
-        (r) =>
-          r.type === "attributes" ||
-          r.removedNodes.length ||
-          Array.from(r.addedNodes).some(
-            (n) => n.nodeType === 1 && !n.hasAttribute(marker),
-          ),
-      )
-    )
-      schedule();
-  });
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: [
-      "src",
-      "srcset",
-      "href",
-      "hidden",
-      "view-type",
-      "post-type",
-      "content-href",
-      "data-lazy-src",
-      "data-src",
-      "packaged-media-json",
-      "permalink",
-      "data-testid",
-      "aria-label",
-      "slot",
-    ],
-  });
-  for (const event of [
-    "pageshow",
-    "popstate",
-    "resize",
-    "scroll",
-    "loadedmetadata",
-    "load",
-  ])
-    window.addEventListener(event, schedule, { capture: true, passive: true });
   scan();
 }
 if (collect && window.top === window.self) start();

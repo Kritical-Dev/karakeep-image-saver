@@ -184,3 +184,87 @@ test("mixed X galleries retain photos while resolving the best matching video", 
     ["x/Mixed gallery - 123456-01.jpg", "x/Mixed gallery - 123456-02.mp4"],
   );
 });
+
+function gallery(size, prefix = "slide") {
+  return {
+    ...post,
+    items: Array.from({ length: size }, (_, i) => ({
+      kind: "image",
+      urls: ["https://i.redd.it/" + prefix + i + ".png"],
+    })),
+  };
+}
+test("parallel galleries share a tab limit, retain order in filenames and record progress", async () => {
+  let pending = 0,
+    peak = 0;
+  const progress = [];
+  globalThis.GM_download = (o) => {
+    downloads.push(o);
+    peak = Math.max(peak, ++pending);
+    setTimeout(
+      () => {
+        pending--;
+        o.onload();
+      },
+      o.url.includes("1.png") ? 14 : 3,
+    );
+  };
+  const results = await Promise.all([
+    download(gallery(7), false, (i, n) => progress.push([i, n])),
+    download(gallery(5, "other")),
+  ]);
+  assert.equal(peak, 3);
+  assert.equal(pending, 0);
+  assert.deepEqual(
+    results.map((r) => r.saved),
+    [7, 5],
+  );
+  assert.equal(new Set(db.recent).size, 12);
+  assert.deepEqual(
+    progress,
+    Array.from({ length: 7 }, (_, i) => [i + 1, 7]),
+  );
+  for (const o of downloads) {
+    const i = Number(o.url.match(/(\d+)\.png/)[1]);
+    assert.equal(o.name, "Art/Picture - abc-0" + (i + 1) + ".png");
+  }
+});
+test("a mid-gallery cancel stops queued files and awaits any running transfers", async () => {
+  let done = 0;
+  globalThis.GM_download = (o) => {
+    downloads.push(o);
+    if (o.url.endsWith("slide1.png"))
+      o.onerror({ details: { current: "USER_CANCELED" } });
+    else
+      setTimeout(() => {
+        done++;
+        o.onload();
+      }, 5);
+  };
+  const result = await download(gallery(9));
+  assert.ok(downloads.length >= 2 && downloads.length <= 4);
+  assert.equal(result.failed, 1);
+  assert.match(result.error, /cancelled/);
+  assert.equal(done, downloads.length - 1);
+  assert.equal(db.recent.length, done);
+});
+test("video galleries stay serial", async () => {
+  const group = gallery(5);
+  group.items[2] = { kind: "video", urls: ["https://v.redd.it/clip/file.mp4"] };
+  response = ({ url }) => [
+    200,
+    url.endsWith(".mp4") ? "video/mp4" : "image/png",
+  ];
+  let pending = 0,
+    peak = 0;
+  globalThis.GM_download = (o) => {
+    peak = Math.max(++pending, peak);
+    setTimeout(() => {
+      pending--;
+      o.onload();
+    }, 3);
+  };
+  const result = await download(group);
+  assert.equal(result.saved, 5);
+  assert.equal(peak, 1);
+});

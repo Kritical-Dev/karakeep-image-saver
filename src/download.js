@@ -1,4 +1,4 @@
-import { siteOf, kindOf } from "./sites.js";
+import { siteOf } from "./sites.js";
 import { item, dedupe, pathFor, xMedia } from "./media.js";
 
 const active = new Map();
@@ -125,6 +125,22 @@ function remember(key) {
     [key, ...recent().filter((k) => k !== key)].slice(0, 2000),
   );
 }
+// A single FIFO limit per tab, including clicks on different posts. Hand a
+// free slot directly to the oldest waiter to avoid a burst on completion.
+const limit = 3;
+let running = 0;
+const queue = [];
+async function withSlot(task) {
+  if (running < limit) running++;
+  else await new Promise((resolve) => queue.push(resolve));
+  try {
+    return await task();
+  } finally {
+    if (queue.length) queue.shift()();
+    else running--;
+  }
+}
+
 async function saveOne(post, asset, idx, count, folder, force) {
   const key = await fingerprint(post.site + "/" + asset.key);
   if (active.has(key)) {
@@ -174,12 +190,7 @@ function validate(post) {
       asset.kind,
       asset.urls
         .slice(0, 16)
-        .filter(
-          (url) =>
-            typeof url === "string" &&
-            url.length < 8192 &&
-            kindOf(site, url) === asset.kind,
-        ),
+        .filter((url) => typeof url === "string" && url.length < 8192),
     );
   });
   return {
@@ -208,23 +219,43 @@ export async function download(input, force = false, onProgress) {
       error ||
         "No direct media found. Open the post or play the video and try again.",
     );
-  for (const [idx, asset] of assets.entries()) {
-    if (assets.length > 1) onProgress?.(idx + 1, assets.length);
-    try {
-      const status = await saveOne(
-        post,
-        asset,
-        idx,
-        assets.length,
-        folder,
-        force,
-      );
-      result[status]++;
-    } catch (e) {
-      result.failed++;
-      result.error = e.message;
-      if (/cancel|Tampermonkey/i.test(e.message)) break;
+  let next = 0,
+    completed = 0,
+    halted = false;
+  async function worker(firstOnly = false) {
+    while (!halted && next < assets.length) {
+      const idx = next++;
+      await withSlot(async () => {
+        if (halted) return;
+        try {
+          const status = await saveOne(
+            post,
+            assets[idx],
+            idx,
+            assets.length,
+            folder,
+            force,
+          );
+          result[status]++;
+        } catch (e) {
+          result.failed++;
+          if (!halted) result.error = e.message;
+          if (/cancel|Tampermonkey/i.test(e.message)) halted = true;
+        }
+        completed++;
+        if (assets.length > 1) onProgress?.(completed, assets.length);
+      });
+      if (firstOnly) return;
     }
+  }
+  // Resolve the first download before fanning out so a permission refusal
+  // or an immediate cancel doesn't launch the rest of the gallery.
+  await worker(true);
+  if (!halted && next < assets.length) {
+    const width = assets.some((a) => a.kind === "video")
+      ? 1
+      : Math.min(limit, assets.length - next);
+    await Promise.all(Array.from({ length: width }, () => worker()));
   }
   if (post.needsVideo && !assets.some((a) => a.kind === "video"))
     result.error = error || "No downloadable video found.";

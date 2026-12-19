@@ -1,3 +1,4 @@
+import { within, pinCard, instagramLink } from "./feed.js";
 import {
   dedupe,
   imageItem,
@@ -40,12 +41,10 @@ function group(owner, container, site, id, title, items, props = {}) {
   };
   return { owner, container, data, read: () => data };
 }
-export function pins() {
+export function pins(root = document) {
   const list = [];
   const seen = new Set();
-  for (const media of document.querySelectorAll(
-    'img[src*="pinimg.com"],video',
-  )) {
+  for (const media of within(root, 'img[src*="pinimg.com"],video')) {
     if (media.matches("img") && !usable(media)) continue;
     if (
       media.closest(
@@ -53,9 +52,7 @@ export function pins() {
       )
     )
       continue;
-    const card = media.closest(
-      '[data-test-id="pin"],[data-test-id="pinWrapper"],[data-test-id="closeup-container"],[data-test-id="pin-closeup-image"],[data-grid-item],a[href*="/pin/"]',
-    );
+    const card = media.closest(pinCard);
     const owner = card || media.parentElement;
     if (!owner || seen.has(owner)) continue;
     const pin =
@@ -106,9 +103,9 @@ function xActions(post) {
   }
   return null;
 }
-export function tweets() {
+export function tweets(root = document) {
   const list = [];
-  for (const tweet of document.querySelectorAll("article")) {
+  for (const tweet of within(root, "article")) {
     const link =
       tweet.querySelector("time")?.closest("a") ||
       tweet.querySelector('a[href*="/status/"]');
@@ -134,7 +131,7 @@ export function tweets() {
       }),
     );
   }
-  const viewer = document
+  const viewer = root
     .querySelector(
       '[role=dialog] [aria-label="Image"],[role=dialog] [data-testid="swipe-to-dismiss"]',
     )
@@ -225,9 +222,15 @@ function instagramTarget(owner, row, corner = false) {
   };
   return target;
 }
-export function instagramPosts() {
+export function instagramPosts(root = document) {
   const cards = new Map();
-  for (const svg of document.querySelectorAll(
+  // Walking the ancestors avoids comparing each grid link with every post.
+  function belongsToCard(node) {
+    for (let n = node; n; n = n.parentElement) if (cards.has(n)) return true;
+    return false;
+  }
+  for (const svg of within(
+    root,
     'svg[aria-label="Comment"],svg[aria-label="Share"]',
   )) {
     const control = svg.closest("button,[role=button]");
@@ -238,7 +241,7 @@ export function instagramPosts() {
     // wrapper with an eligible post photo or player in the adjacent column.
     while (
       owner &&
-      !owner.matches("body,main") &&
+      !owner.matches("body,main,article") &&
       !owner.querySelector("video") &&
       ![...owner.querySelectorAll("img")].some(
         (img) => usable(img) && imageItem("instagram", img),
@@ -248,28 +251,23 @@ export function instagramPosts() {
     if (owner && !owner.matches("body,main") && !cards.has(owner))
       cards.set(owner, row);
   }
-  for (const node of document.querySelectorAll(
-    "article,main video,[role=dialog] video",
-  )) {
+  for (const node of within(root, "article,main video,[role=dialog] video")) {
     const owner = node.closest("article,section,[role=dialog],main");
-    if (owner && ![...cards.keys()].some((card) => card.contains(node)))
-      cards.set(owner, null);
+    if (owner && !belongsToCard(node)) cards.set(owner, null);
   }
-  if (!cards.size && location.pathname.startsWith("/stories/")) {
+  if (
+    root === document &&
+    !cards.size &&
+    location.pathname.startsWith("/stories/")
+  ) {
     const story = document.querySelector("main,section");
     if (story) cards.set(story, null);
   }
   const result = [];
   for (const [owner, row] of cards)
     result.push(instagramTarget(owner, row || owner, !row));
-  for (const link of document.querySelectorAll(
-    'main a[href*="/p/"],main a[href*="/reel/"]',
-  )) {
-    if (
-      !link.querySelector("img") ||
-      [...cards.keys()].some((card) => card.contains(link))
-    )
-      continue;
+  for (const link of within(root, instagramLink)) {
+    if (!link.querySelector("img") || belongsToCard(link)) continue;
     result.push(instagramTarget(link, link, true));
   }
   return result.filter(Boolean);

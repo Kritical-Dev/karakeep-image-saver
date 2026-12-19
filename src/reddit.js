@@ -1,3 +1,4 @@
+import { redditCard, within } from "./feed.js";
 import { asURL, kindOf } from "./sites.js";
 import {
   bestVideo,
@@ -181,11 +182,9 @@ async function resolve(data) {
   }
   return data;
 }
-export function redditPosts() {
+export function redditPosts(root = document) {
   const result = [];
-  for (const post of document.querySelectorAll(
-    'shreddit-post,.thing.link[data-fullname^="t3_"]',
-  )) {
+  for (const post of within(root, redditCard)) {
     if (post.closest(ignorable)) continue;
     const old = post.matches(".thing.link");
     const data = inspect(post, old);

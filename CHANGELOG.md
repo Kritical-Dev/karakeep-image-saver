@@ -1,5 +1,12 @@
 # Social Downloads
 
+## 2.1.0 — 2026-12-18
+
+- Update changed posts together on the next frame. Scrolling an unchanged feed no longer triggers a page scan.
+- Reuse button styles and parsed URLs, and update individual progress rows in the download panel.
+- Process up to three photo downloads per tab after the first file in each gallery. Preserve slide numbering, duplicate checks and sequential downloads for galleries containing video.
+- Add a repeatable Firefox benchmark and regression checks for recycled posts, late media and replaced action bars.
+
 ## 2.0.0 — 2026-12-18
 
 - Return to a single Tampermonkey userscript for Reddit, X/Twitter, Instagram and Pinterest. Retire the Firefox package, browser-wide context menu and 26 additional site modules.

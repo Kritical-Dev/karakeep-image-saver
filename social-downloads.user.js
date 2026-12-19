@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Social Downloads
 // @namespace    kritical-dev.social-downloads
-// @version      2.0.0
+// @version      2.1.0
 // @description  Download photos, galleries and videos from Reddit, X, Instagram and Pinterest.
 // @license      AGPL-3.0-or-later
 // @run-at       document-idle
@@ -52,6 +52,135 @@
 // Generated from src/ by npm run build.
 "use strict";
 (() => {
+  // src/feed.js
+  function within(root, selector) {
+    const children = root.querySelectorAll(selector);
+    return root === document || !root.matches(selector) ? children : [root, ...children];
+  }
+  var redditCard = 'shreddit-post,.thing.link[data-fullname^="t3_"]';
+  var pinCard = '[data-test-id="pin"],[data-test-id="pinWrapper"],[data-test-id="closeup-container"],[data-test-id="pin-closeup-image"],[data-grid-item],a[href*="/pin/"]';
+  var instagramLink = 'main a[href*="/p/"],main a[href*="/reel/"]';
+  var cards = {
+    reddit: redditCard,
+    x: 'article,[role="dialog"]',
+    instagram: "article," + instagramLink,
+    pinterest: pinCard
+  };
+  function observeFeed(site2, scan2) {
+    const selector = cards[site2];
+    const pending = /* @__PURE__ */ new Set();
+    let full = false, scheduled = null, url = location.href;
+    function flush() {
+      scheduled = null;
+      const roots = full || url !== location.href ? null : [...pending].filter((n) => n.isConnected);
+      pending.clear();
+      full = false;
+      url = location.href;
+      scan2(roots);
+    }
+    function schedule() {
+      if (scheduled === null) scheduled = requestAnimationFrame(flush);
+    }
+    function refresh() {
+      full = true;
+      schedule();
+    }
+    function mark(node) {
+      if (full || !node.isConnected) return;
+      let card = node.closest(selector);
+      if (site2 === "instagram" && card) card = card.closest("article") || card;
+      if (card) pending.add(card);
+      else if (site2 === "instagram" || site2 === "pinterest") {
+        if (node.matches("img,video,source,svg,[role=button]") || node.querySelector("img,video,svg"))
+          full = true;
+      }
+      if (card || full) schedule();
+    }
+    function changes(records) {
+      if (url !== location.href) return refresh();
+      for (const r of records) {
+        if (full) return;
+        if (r.type === "attributes") {
+          mark(r.target);
+          continue;
+        }
+        if (r.removedNodes.length && [...r.removedNodes].some((n) => n.nodeType === 1)) {
+          schedule();
+          if (r.target.closest(selector)) mark(r.target);
+          else if (site2 === "instagram" || site2 === "pinterest") {
+            for (const node of r.removedNodes) {
+              if (node.nodeType === 1 && (node.matches("img,video,svg,[data-social-download]") || node.querySelector("img,video,svg")))
+                return refresh();
+            }
+          }
+        }
+        for (const node of r.addedNodes) {
+          if (node.nodeType !== 1 || node.hasAttribute("data-social-download"))
+            continue;
+          if (node.closest(selector)) mark(node);
+          else if (node.querySelector(selector)) {
+            pending.add(node);
+            schedule();
+          } else if (site2 === "instagram" || site2 === "pinterest") mark(node);
+        }
+      }
+    }
+    const observer = new MutationObserver(changes);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        "src",
+        "srcset",
+        "href",
+        "hidden",
+        "view-type",
+        "post-type",
+        "content-href",
+        "data-lazy-src",
+        "data-src",
+        "data-srcset",
+        "data-lazy-srcset",
+        "packaged-media-json",
+        "permalink",
+        "data-testid",
+        "data-test-id",
+        "aria-label",
+        "slot",
+        "post-title",
+        "data-url",
+        "role"
+      ]
+    });
+    for (const event of ["loadedmetadata", "load"])
+      window.addEventListener(
+        event,
+        (e) => {
+          if (e.target.matches?.("img,video,source")) mark(e.target);
+        },
+        true
+      );
+    for (const event of ["popstate", "resize", "hashchange"])
+      window.addEventListener(event, refresh);
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) refresh();
+    });
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (url !== location.href) refresh();
+      },
+      { passive: true }
+    );
+    return (force = false) => {
+      changes(observer.takeRecords());
+      if (scheduled !== null) cancelAnimationFrame(scheduled);
+      if (force) full = true;
+      if (full || scheduled !== null) flush();
+    };
+  }
+
   // src/control.css
   var control_default = `/* Keep page styles out of the button but inherit the site's palette. */
 :host {
@@ -274,8 +403,9 @@ button:disabled {
     pinterest: "Pinterest"
   };
   function asURL(value) {
+    if (!value) return;
     try {
-      const url = new URL(value);
+      const url = value instanceof URL ? value : new URL(value);
       if (url.protocol === "https:" && !url.username && !url.password && !url.port)
         return url;
     } catch {
@@ -330,11 +460,8 @@ button:disabled {
   function unescapeUrl(value) {
     return String(value || "").replace(/&amp;|\\u0026/g, "&").replace(/\\\//g, "/");
   }
-  function variants(site2, value) {
-    const src = unescapeUrl(value);
-    if (!kindOf(site2, src)) return [];
-    const url = asURL(src);
-    if (site2 === "reddit" && url.hostname === "preview.redd.it" && kindOf(site2, src) === "image") {
+  function expand(site2, src, url, kind) {
+    if (site2 === "reddit" && url.hostname === "preview.redd.it" && kind === "image") {
       const name = url.pathname.match(
         /^\/(?:[\w-]+-v0-)?([\w-]+\.(?:png|jpe?g|gif|webp))$/i
       )?.[1];
@@ -365,12 +492,20 @@ button:disabled {
     return [src];
   }
   function item(site2, kind, sources) {
-    const valid = unique(sources.map(unescapeUrl)).filter(
-      (s) => kindOf(site2, s) === kind
-    );
-    if (!valid.length) return;
-    const urls = unique([...variants(site2, valid[0]), ...valid]).slice(0, 16);
-    const first = asURL(urls[0]);
+    const choices = /* @__PURE__ */ new Set();
+    let first;
+    for (const src of unique(sources.map(unescapeUrl))) {
+      const url = asURL(src);
+      if (!url || kindOf(site2, url) !== kind) continue;
+      if (!first) {
+        const options = expand(site2, src, url, kind);
+        first = options[0] === src ? url : asURL(options[0]);
+        for (const option of options) choices.add(option);
+      } else choices.add(src);
+      if (choices.size >= 16) break;
+    }
+    if (!first) return;
+    const urls = [...choices];
     return { kind, urls, key: first.hostname + first.pathname };
   }
   function dedupe(items) {
@@ -387,10 +522,14 @@ button:disabled {
   }
   function imageItem(site2, img) {
     const formats = ["srcset", "data-srcset", "data-lazy-srcset"].flatMap(
-      (key) => (img.getAttribute(key) || "").split(/,(?=\s|https?:\/\/)/i).map((v) => {
-        const [url, width] = v.trim().split(/\s+/);
-        return { url, width: parseFloat(width) || 0 };
-      })
+      (key) => {
+        const attr = img.getAttribute(key);
+        if (!attr) return [];
+        return attr.split(/,(?=\s|https?:\/\/)/i).map((v) => {
+          const [url, width] = v.trim().split(/\s+/);
+          return { url, width: parseFloat(width) || 0 };
+        });
+      }
     );
     const ordered = formats.sort((a, b) => b.width - a.width).map((v) => v.url);
     return item(site2, "image", [
@@ -492,11 +631,11 @@ button:disabled {
       )
     );
   }
-  function cleanName(value, limit = 96) {
+  function cleanName(value, limit2 = 96) {
     const name = String(value ?? "").normalize("NFKC").replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^[. ]+/, "");
     const encoder = new TextEncoder();
     let bytes = 0;
-    return [...name].slice(0, limit).filter((c) => (bytes += encoder.encode(c).length) <= limit * 1.75).join("").replace(/[. ]+$/, "").replace(/^(con|aux|nul|prn|com\d|lpt\d)(\.|$)/i, "_$1$2");
+    return [...name].slice(0, limit2).filter((c) => (bytes += encoder.encode(c).length) <= limit2 * 1.75).join("").replace(/[. ]+$/, "").replace(/^(con|aux|nul|prn|com\d|lpt\d)(\.|$)/i, "_$1$2");
   }
   function pathFor(folder, post, idx, count, url, mime) {
     const src = asURL(url);
@@ -627,6 +766,19 @@ button:disabled {
       [key, ...recent().filter((k) => k !== key)].slice(0, 2e3)
     );
   }
+  var limit = 3;
+  var running = 0;
+  var queue = [];
+  async function withSlot(task) {
+    if (running < limit) running++;
+    else await new Promise((resolve2) => queue.push(resolve2));
+    try {
+      return await task();
+    } finally {
+      if (queue.length) queue.shift()();
+      else running--;
+    }
+  }
   async function saveOne(post, asset, idx, count, folder, force) {
     const key = await fingerprint(post.site + "/" + asset.key);
     if (active.has(key)) {
@@ -667,9 +819,7 @@ button:disabled {
       return item(
         site2,
         asset.kind,
-        asset.urls.slice(0, 16).filter(
-          (url) => typeof url === "string" && url.length < 8192 && kindOf(site2, url) === asset.kind
-        )
+        asset.urls.slice(0, 16).filter((url) => typeof url === "string" && url.length < 8192)
       );
     });
     return {
@@ -696,23 +846,37 @@ button:disabled {
       throw new Error(
         error || "No direct media found. Open the post or play the video and try again."
       );
-    for (const [idx, asset] of assets.entries()) {
-      if (assets.length > 1) onProgress?.(idx + 1, assets.length);
-      try {
-        const status = await saveOne(
-          post,
-          asset,
-          idx,
-          assets.length,
-          folder,
-          force
-        );
-        result[status]++;
-      } catch (e) {
-        result.failed++;
-        result.error = e.message;
-        if (/cancel|Tampermonkey/i.test(e.message)) break;
+    let next = 0, completed = 0, halted = false;
+    async function worker(firstOnly = false) {
+      while (!halted && next < assets.length) {
+        const idx = next++;
+        await withSlot(async () => {
+          if (halted) return;
+          try {
+            const status = await saveOne(
+              post,
+              assets[idx],
+              idx,
+              assets.length,
+              folder,
+              force
+            );
+            result[status]++;
+          } catch (e) {
+            result.failed++;
+            if (!halted) result.error = e.message;
+            if (/cancel|Tampermonkey/i.test(e.message)) halted = true;
+          }
+          completed++;
+          if (assets.length > 1) onProgress?.(completed, assets.length);
+        });
+        if (firstOnly) return;
       }
+    }
+    await worker(true);
+    if (!halted && next < assets.length) {
+      const width = assets.some((a) => a.kind === "video") ? 1 : Math.min(limit, assets.length - next);
+      await Promise.all(Array.from({ length: width }, () => worker()));
     }
     if (post.needsVideo && !assets.some((a) => a.kind === "video"))
       result.error = error || "No downloadable video found.";
@@ -771,7 +935,7 @@ button:disabled {
     const dialog = root.querySelector("dialog");
     const el = (id) => root.getElementById(id);
     const status = el("status"), all = el("all");
-    let posts = [], running = false, stop = false;
+    let posts = [], running2 = false, stop = false;
     el("site").textContent = names[site2];
     for (const [value, label] of Object.entries(names))
       el("sites").add(new Option(label, value));
@@ -805,25 +969,39 @@ button:disabled {
         el("saved").textContent = "Duplicate history cleared.";
       }
     };
+    const rows = /* @__PURE__ */ new Map();
+    function controls() {
+      el("refresh").disabled = running2;
+      all.disabled = running2 ? stop : !posts.some((p) => p.state !== "busy");
+      all.textContent = running2 ? stop ? "Stopping after this post\u2026" : "Stop after current post" : "Download visible posts";
+    }
+    function updateRow(entry) {
+      const row = rows.get(entry);
+      if (!row) return;
+      const { caption, button, path } = row;
+      const data = entry.target.data;
+      const count = entry.fileCount || data.items.length;
+      caption.textContent = (count > 1 ? "Gallery \xB7 " + count + " files" : data.kind) + ({ done: " \xB7 Saved", busy: " \xB7 " + entry.label, error: " \xB7 Retry" }[entry.state] || "");
+      button.title = entry.label;
+      button.disabled = running2 || entry.state === "busy";
+      path.setAttribute("d", glyphs[entry.state]);
+    }
     function draw() {
       el("count").textContent = posts.length;
-      el("refresh").disabled = running;
-      all.disabled = running ? stop : !posts.some((p) => p.state !== "busy");
-      all.textContent = running ? stop ? "Stopping after this post\u2026" : "Stop after current post" : "Download visible posts";
-      const rows = posts.map((entry) => {
+      controls();
+      rows.clear();
+      const elements = posts.map((entry) => {
         const row = document.createElement("div"), text = document.createElement("div"), title = document.createElement("div"), caption = document.createElement("div"), button = document.createElement("button");
         row.className = "entry";
         title.className = "title";
         caption.className = "caption";
         title.textContent = entry.target.data.title || entry.target.data.kind;
         title.title = title.textContent;
-        const data = entry.target.data;
-        const count = entry.fileCount || data.items.length;
-        caption.textContent = (count > 1 ? "Gallery \xB7 " + count + " files" : data.kind) + ({ done: " \xB7 Saved", busy: " \xB7 " + entry.label, error: " \xB7 Retry" }[entry.state] || "");
-        button.title = entry.label;
         button.setAttribute("aria-label", "Download " + title.textContent);
-        button.disabled = running || entry.state === "busy";
-        button.append(icon(entry.state));
+        const svg = icon();
+        button.append(svg);
+        rows.set(entry, { caption, button, path: svg.firstElementChild });
+        updateRow(entry);
         button.onclick = (e) => {
           if (e.isTrusted) void run([entry], e.shiftKey);
         };
@@ -831,19 +1009,20 @@ button:disabled {
         row.append(text, button);
         return row;
       });
-      el("posts").replaceChildren(...rows);
+      el("posts").replaceChildren(...elements);
     }
-    function refresh() {
-      posts = list();
+    function refresh(force = false) {
+      posts = list(force);
       status.textContent = posts.length ? "" : "No supported media in view. Scroll to a post and refresh.";
       draw();
     }
     async function run(selection, force) {
-      if (running) return;
-      running = true;
+      if (running2) return;
+      running2 = true;
       stop = false;
       let saved = 0, skipped = 0, failed = 0, problem = "";
-      list();
+      controls();
+      posts.forEach(updateRow);
       for (const [i, entry] of selection.entries()) {
         if (stop) break;
         status.textContent = "Downloading post " + (i + 1) + " of " + selection.length + "\u2026";
@@ -855,7 +1034,7 @@ button:disabled {
           problem = r.error;
         }
       }
-      running = false;
+      running2 = false;
       status.textContent = [
         stop && "Stopped",
         saved && saved + " saved",
@@ -863,38 +1042,46 @@ button:disabled {
         failed && failed + " failed",
         problem
       ].filter(Boolean).join(" \xB7 ");
-      draw();
+      controls();
+      posts.forEach(updateRow);
+      if (!dialog.open) clear();
     }
     all.onclick = (e) => {
       if (!e.isTrusted) return;
-      if (running) {
+      if (running2) {
         stop = true;
-        draw();
+        controls();
       } else
         void run(
           posts.filter((p) => p.state !== "busy"),
           e.shiftKey
         );
     };
-    el("refresh").onclick = refresh;
+    el("refresh").onclick = () => refresh(true);
     el("close").onclick = () => dialog.close();
+    function clear() {
+      rows.clear();
+      posts = [];
+      el("posts").replaceChildren();
+    }
     dialog.onclose = () => {
       reset();
-      if (!running) {
-        posts = [];
-        el("posts").replaceChildren();
-      }
+      if (!running2) clear();
     };
     dialog.addEventListener("keydown", (e) => e.stopPropagation());
     return {
       update(entry) {
-        if (dialog.open && posts.includes(entry)) draw();
+        if (dialog.open && rows.has(entry)) {
+          updateRow(entry);
+          if (!running2) controls();
+        }
       },
       open() {
         if (dialog.open) return;
         if (!host.isConnected) document.documentElement.append(host);
         loadFolder();
-        if (!running) refresh();
+        if (!running2) refresh();
+        else posts.forEach(updateRow);
         dialog.showModal();
       }
     };
@@ -948,15 +1135,15 @@ button:disabled {
   }
   function video(post, href) {
     const player = post.querySelector(playerSelector);
-    let variants2 = [];
+    let variants = [];
     try {
       const info = JSON.parse(
         player?.getAttribute("packaged-media-json") || "{}"
       );
-      variants2 = info.playbackMp4s?.permutations || [];
+      variants = info.playbackMp4s?.permutations || [];
     } catch {
     }
-    const best = Array.isArray(variants2) ? bestVideo("reddit", variants2) : null;
+    const best = Array.isArray(variants) ? bestVideo("reddit", variants) : null;
     const urls = [...best?.urls || [], player?.getAttribute("src"), href];
     for (const root of [shadow(player), post]) {
       if (root) urls.push(...videoItem("reddit", root)?.urls || []);
@@ -1029,11 +1216,9 @@ button:disabled {
     }
     return data;
   }
-  function redditPosts() {
+  function redditPosts(root = document) {
     const result = [];
-    for (const post of document.querySelectorAll(
-      'shreddit-post,.thing.link[data-fullname^="t3_"]'
-    )) {
+    for (const post of within(root, redditCard)) {
       if (post.closest(ignorable)) continue;
       const old = post.matches(".thing.link");
       const data = inspect(post, old);
@@ -1070,20 +1255,16 @@ button:disabled {
     };
     return { owner, container, data, read: () => data };
   }
-  function pins() {
+  function pins(root = document) {
     const list = [];
     const seen = /* @__PURE__ */ new Set();
-    for (const media of document.querySelectorAll(
-      'img[src*="pinimg.com"],video'
-    )) {
+    for (const media of within(root, 'img[src*="pinimg.com"],video')) {
       if (media.matches("img") && !usable(media)) continue;
       if (media.closest(
         '[data-test-id="gated-pin-image"],[data-test-id*="avatar"],[data-test-id*="boardCard"]'
       ))
         continue;
-      const card = media.closest(
-        '[data-test-id="pin"],[data-test-id="pinWrapper"],[data-test-id="closeup-container"],[data-test-id="pin-closeup-image"],[data-grid-item],a[href*="/pin/"]'
-      );
+      const card = media.closest(pinCard);
       const owner = card || media.parentElement;
       if (!owner || seen.has(owner)) continue;
       const pin = owner.closest('a[href*="/pin/"]')?.href || owner.querySelector('a[href*="/pin/"]')?.href || location.href;
@@ -1120,9 +1301,9 @@ button:disabled {
     }
     return null;
   }
-  function tweets() {
+  function tweets(root = document) {
     const list = [];
-    for (const tweet of document.querySelectorAll("article")) {
+    for (const tweet of within(root, "article")) {
       const link = tweet.querySelector("time")?.closest("a") || tweet.querySelector('a[href*="/status/"]');
       const id = link?.href.match(/\/status\/(\d+)/)?.[1];
       const title = tweet.querySelector('[data-testid="tweetText"],[lang]')?.textContent || "Post";
@@ -1144,7 +1325,7 @@ button:disabled {
         })
       );
     }
-    const viewer = document.querySelector(
+    const viewer = root.querySelector(
       '[role=dialog] [aria-label="Image"],[role=dialog] [data-testid="swipe-to-dismiss"]'
     )?.closest("[role=dialog]");
     if (viewer && !viewer.querySelector("article")) {
@@ -1220,41 +1401,40 @@ button:disabled {
     };
     return target;
   }
-  function instagramPosts() {
-    const cards = /* @__PURE__ */ new Map();
-    for (const svg of document.querySelectorAll(
+  function instagramPosts(root = document) {
+    const cards2 = /* @__PURE__ */ new Map();
+    function belongsToCard(node) {
+      for (let n = node; n; n = n.parentElement) if (cards2.has(n)) return true;
+      return false;
+    }
+    for (const svg of within(
+      root,
       'svg[aria-label="Comment"],svg[aria-label="Share"]'
     )) {
       const control = svg.closest("button,[role=button]");
       const row = control?.parentElement?.parentElement;
       if (!row || row.closest("nav,header")) continue;
       let owner = row.closest("article") || row;
-      while (owner && !owner.matches("body,main") && !owner.querySelector("video") && ![...owner.querySelectorAll("img")].some(
+      while (owner && !owner.matches("body,main,article") && !owner.querySelector("video") && ![...owner.querySelectorAll("img")].some(
         (img) => usable(img) && imageItem("instagram", img)
       ))
         owner = owner.parentElement;
-      if (owner && !owner.matches("body,main") && !cards.has(owner))
-        cards.set(owner, row);
+      if (owner && !owner.matches("body,main") && !cards2.has(owner))
+        cards2.set(owner, row);
     }
-    for (const node of document.querySelectorAll(
-      "article,main video,[role=dialog] video"
-    )) {
+    for (const node of within(root, "article,main video,[role=dialog] video")) {
       const owner = node.closest("article,section,[role=dialog],main");
-      if (owner && ![...cards.keys()].some((card) => card.contains(node)))
-        cards.set(owner, null);
+      if (owner && !belongsToCard(node)) cards2.set(owner, null);
     }
-    if (!cards.size && location.pathname.startsWith("/stories/")) {
+    if (root === document && !cards2.size && location.pathname.startsWith("/stories/")) {
       const story = document.querySelector("main,section");
-      if (story) cards.set(story, null);
+      if (story) cards2.set(story, null);
     }
     const result = [];
-    for (const [owner, row] of cards)
+    for (const [owner, row] of cards2)
       result.push(instagramTarget(owner, row || owner, !row));
-    for (const link of document.querySelectorAll(
-      'main a[href*="/p/"],main a[href*="/reel/"]'
-    )) {
-      if (!link.querySelector("img") || [...cards.keys()].some((card) => card.contains(link)))
-        continue;
+    for (const link of within(root, instagramLink)) {
+      if (!link.querySelector("img") || belongsToCard(link)) continue;
       result.push(instagramTarget(link, link, true));
     }
     return result.filter(Boolean);
@@ -1271,6 +1451,7 @@ button:disabled {
   var entries = /* @__PURE__ */ new Map();
   var marker = "data-social-download";
   var panel;
+  var flushFeed;
   function render(entry, state, label) {
     entry.state = state;
     entry.label = label;
@@ -1283,6 +1464,24 @@ button:disabled {
     button.dataset.state = state;
     path.setAttribute("d", glyphs[state]);
   }
+  var sharedSheet;
+  function styleControl(root) {
+    if (sharedSheet !== null) {
+      try {
+        if (!sharedSheet) {
+          sharedSheet = new CSSStyleSheet();
+          sharedSheet.replaceSync(control_default);
+        }
+        root.adoptedStyleSheets = [sharedSheet];
+        return;
+      } catch {
+        sharedSheet = null;
+      }
+    }
+    const style = document.createElement("style");
+    style.textContent = control_default;
+    root.append(style);
+  }
   function mount(entry) {
     const { container, slot, corner } = entry.target;
     if (!container) return;
@@ -1292,14 +1491,13 @@ button:disabled {
     if (slot) host.slot = slot;
     host.toggleAttribute("data-corner", Boolean(corner));
     const root = host.attachShadow({ mode: "closed" });
-    const style = document.createElement("style");
-    style.textContent = control_default;
+    styleControl(root);
     const button = document.createElement("button");
     button.type = "button";
     const svg = icon();
     const path = svg.firstElementChild;
     button.append(svg);
-    root.append(style, button);
+    root.append(button);
     for (const event of ["mousedown", "pointerdown", "mouseup", "pointerup"])
       button.addEventListener(event, (e) => e.stopPropagation());
     button.addEventListener("click", (e) => {
@@ -1313,6 +1511,7 @@ button:disabled {
     else container.append(host);
   }
   async function save(entry, force = false) {
+    flushFeed();
     if (!entry.target.owner.isConnected || entries.get(entry.target.owner) !== entry)
       return { error: "Post changed. Refresh the list." };
     if (entry.state === "busy") return { error: "Already downloading." };
@@ -1323,7 +1522,7 @@ button:disabled {
         throw new Error("Post changed. Refresh the list.");
       const result = await download(post, force, (index, count) => {
         entry.fileCount = count;
-        render(entry, "busy", "Downloading file " + index + " of " + count + "\u2026");
+        render(entry, "busy", index + " of " + count + " processed\u2026");
       });
       if (result.error) render(entry, "error", result.error + " Click to retry.");
       else
@@ -1339,9 +1538,17 @@ button:disabled {
       return { error: message };
     }
   }
-  function scan() {
+  function scan(roots = null) {
+    const dirty = roots && new Set(roots);
+    function covered(node) {
+      if (dirty.size === 1) return roots[0].contains(node);
+      if (dirty.size === 0) return false;
+      for (let n = node; n; n = n.parentElement) if (dirty.has(n)) return true;
+      return false;
+    }
+    const targets = dirty ? roots.filter((n) => !covered(n.parentElement)).flatMap(collect) : collect();
     const current = /* @__PURE__ */ new Set();
-    for (const target of collect()) {
+    for (const target of targets) {
       const owner = target.owner;
       if (current.has(owner)) continue;
       current.add(owner);
@@ -1370,20 +1577,11 @@ button:disabled {
       }
     }
     for (const [owner, entry] of entries) {
-      if (!current.has(owner)) {
+      if (!current.has(owner) && (!owner.isConnected || !dirty || covered(owner))) {
         entry.host?.remove();
         entries.delete(owner);
       }
     }
-  }
-  var scheduled = false;
-  function schedule() {
-    if (scheduled) return;
-    scheduled = true;
-    setTimeout(() => {
-      scheduled = false;
-      scan();
-    }, 115);
   }
   function visible() {
     return [...entries.values()].filter(({ target }) => {
@@ -1394,10 +1592,11 @@ button:disabled {
     });
   }
   function start() {
+    flushFeed = observeFeed(site, scan);
     panel = createPanel(
       site,
-      () => {
-        scan();
+      (force) => {
+        flushFeed(force);
         return visible();
       },
       save
@@ -1416,44 +1615,6 @@ button:disabled {
       },
       true
     );
-    const observer = new MutationObserver((records) => {
-      if (records.some(
-        (r) => r.type === "attributes" || r.removedNodes.length || Array.from(r.addedNodes).some(
-          (n) => n.nodeType === 1 && !n.hasAttribute(marker)
-        )
-      ))
-        schedule();
-    });
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: [
-        "src",
-        "srcset",
-        "href",
-        "hidden",
-        "view-type",
-        "post-type",
-        "content-href",
-        "data-lazy-src",
-        "data-src",
-        "packaged-media-json",
-        "permalink",
-        "data-testid",
-        "aria-label",
-        "slot"
-      ]
-    });
-    for (const event of [
-      "pageshow",
-      "popstate",
-      "resize",
-      "scroll",
-      "loadedmetadata",
-      "load"
-    ])
-      window.addEventListener(event, schedule, { capture: true, passive: true });
     scan();
   }
   if (collect && window.top === window.self) start();

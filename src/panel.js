@@ -1,5 +1,5 @@
 import panelStyles from "./panel.css";
-import { icon } from "./icon.js";
+import { glyphs, icon } from "./icon.js";
 import { names } from "./sites.js";
 import { cleanName } from "./media.js";
 
@@ -90,8 +90,8 @@ function buildPanel(site, list, save) {
       el("saved").textContent = "Duplicate history cleared.";
     }
   };
-  function draw() {
-    el("count").textContent = posts.length;
+  const rows = new Map();
+  function controls() {
     el("refresh").disabled = running;
     all.disabled = running ? stop : !posts.some((p) => p.state !== "busy");
     all.textContent = running
@@ -99,7 +99,27 @@ function buildPanel(site, list, save) {
         ? "Stopping after this post…"
         : "Stop after current post"
       : "Download visible posts";
-    const rows = posts.map((entry) => {
+  }
+  function updateRow(entry) {
+    const row = rows.get(entry);
+    if (!row) return;
+    const { caption, button, path } = row;
+    const data = entry.target.data;
+    const count = entry.fileCount || data.items.length;
+    caption.textContent =
+      (count > 1 ? "Gallery · " + count + " files" : data.kind) +
+      ({ done: " · Saved", busy: " · " + entry.label, error: " · Retry" }[
+        entry.state
+      ] || "");
+    button.title = entry.label;
+    button.disabled = running || entry.state === "busy";
+    path.setAttribute("d", glyphs[entry.state]);
+  }
+  function draw() {
+    el("count").textContent = posts.length;
+    controls();
+    rows.clear();
+    const elements = posts.map((entry) => {
       const row = document.createElement("div"),
         text = document.createElement("div"),
         title = document.createElement("div"),
@@ -110,17 +130,11 @@ function buildPanel(site, list, save) {
       caption.className = "caption";
       title.textContent = entry.target.data.title || entry.target.data.kind;
       title.title = title.textContent;
-      const data = entry.target.data;
-      const count = entry.fileCount || data.items.length;
-      caption.textContent =
-        (count > 1 ? "Gallery · " + count + " files" : data.kind) +
-        ({ done: " · Saved", busy: " · " + entry.label, error: " · Retry" }[
-          entry.state
-        ] || "");
-      button.title = entry.label;
       button.setAttribute("aria-label", "Download " + title.textContent);
-      button.disabled = running || entry.state === "busy";
-      button.append(icon(entry.state));
+      const svg = icon();
+      button.append(svg);
+      rows.set(entry, { caption, button, path: svg.firstElementChild });
+      updateRow(entry);
       button.onclick = (e) => {
         if (e.isTrusted) void run([entry], e.shiftKey);
       };
@@ -128,10 +142,10 @@ function buildPanel(site, list, save) {
       row.append(text, button);
       return row;
     });
-    el("posts").replaceChildren(...rows);
+    el("posts").replaceChildren(...elements);
   }
-  function refresh() {
-    posts = list();
+  function refresh(force = false) {
+    posts = list(force);
     status.textContent = posts.length
       ? ""
       : "No supported media in view. Scroll to a post and refresh.";
@@ -145,8 +159,8 @@ function buildPanel(site, list, save) {
       skipped = 0,
       failed = 0,
       problem = "";
-    // A site can reuse an article node for a different post during a batch.
-    list();
+    controls();
+    posts.forEach(updateRow);
     for (const [i, entry] of selection.entries()) {
       if (stop) break;
       status.textContent =
@@ -169,38 +183,46 @@ function buildPanel(site, list, save) {
     ]
       .filter(Boolean)
       .join(" · ");
-    draw();
+    controls();
+    posts.forEach(updateRow);
+    if (!dialog.open) clear();
   }
   all.onclick = (e) => {
     if (!e.isTrusted) return;
     if (running) {
       stop = true;
-      draw();
+      controls();
     } else
       void run(
         posts.filter((p) => p.state !== "busy"),
         e.shiftKey,
       );
   };
-  el("refresh").onclick = refresh;
+  el("refresh").onclick = () => refresh(true);
   el("close").onclick = () => dialog.close();
+  function clear() {
+    rows.clear();
+    posts = [];
+    el("posts").replaceChildren();
+  }
   dialog.onclose = () => {
     reset();
-    if (!running) {
-      posts = [];
-      el("posts").replaceChildren();
-    }
+    if (!running) clear();
   };
   dialog.addEventListener("keydown", (e) => e.stopPropagation());
   return {
     update(entry) {
-      if (dialog.open && posts.includes(entry)) draw();
+      if (dialog.open && rows.has(entry)) {
+        updateRow(entry);
+        if (!running) controls();
+      }
     },
     open() {
       if (dialog.open) return;
       if (!host.isConnected) document.documentElement.append(host);
       loadFolder();
       if (!running) refresh();
+      else posts.forEach(updateRow);
       dialog.showModal();
     },
   };

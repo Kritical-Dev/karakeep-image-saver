@@ -11,12 +11,15 @@ export function unescapeUrl(value) {
 
 export function variants(site, value) {
   const src = unescapeUrl(value);
-  if (!kindOf(site, src)) return [];
   const url = asURL(src);
+  const kind = kindOf(site, url);
+  return kind ? expand(site, src, url, kind) : [];
+}
+function expand(site, src, url, kind) {
   if (
     site === "reddit" &&
     url.hostname === "preview.redd.it" &&
-    kindOf(site, src) === "image"
+    kind === "image"
   ) {
     const name = url.pathname.match(
       /^\/(?:[\w-]+-v0-)?([\w-]+\.(?:png|jpe?g|gif|webp))$/i,
@@ -51,12 +54,22 @@ export function variants(site, value) {
   return [src];
 }
 export function item(site, kind, sources) {
-  const valid = unique(sources.map(unescapeUrl)).filter(
-    (s) => kindOf(site, s) === kind,
-  );
-  if (!valid.length) return;
-  const urls = unique([...variants(site, valid[0]), ...valid]).slice(0, 16);
-  const first = asURL(urls[0]);
+  // Parse each candidate once. Only the first eligible URL generates
+  // quality variants. Keep the remaining signed links intact as fallbacks.
+  const choices = new Set();
+  let first;
+  for (const src of unique(sources.map(unescapeUrl))) {
+    const url = asURL(src);
+    if (!url || kindOf(site, url) !== kind) continue;
+    if (!first) {
+      const options = expand(site, src, url, kind);
+      first = options[0] === src ? url : asURL(options[0]);
+      for (const option of options) choices.add(option);
+    } else choices.add(src);
+    if (choices.size >= 16) break;
+  }
+  if (!first) return;
+  const urls = [...choices];
   return { kind, urls, key: first.hostname + first.pathname };
 }
 export function dedupe(items) {
@@ -72,11 +85,15 @@ export function dedupe(items) {
   return [...map.values()];
 }
 export function imageItem(site, img) {
-  const formats = ["srcset", "data-srcset", "data-lazy-srcset"].flatMap((key) =>
-    (img.getAttribute(key) || "").split(/,(?=\s|https?:\/\/)/i).map((v) => {
-      const [url, width] = v.trim().split(/\s+/);
-      return { url, width: parseFloat(width) || 0 };
-    }),
+  const formats = ["srcset", "data-srcset", "data-lazy-srcset"].flatMap(
+    (key) => {
+      const attr = img.getAttribute(key);
+      if (!attr) return [];
+      return attr.split(/,(?=\s|https?:\/\/)/i).map((v) => {
+        const [url, width] = v.trim().split(/\s+/);
+        return { url, width: parseFloat(width) || 0 };
+      });
+    },
   );
   const ordered = formats.sort((a, b) => b.width - a.width).map((v) => v.url);
   return item(site, "image", [

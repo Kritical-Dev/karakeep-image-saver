@@ -14,6 +14,8 @@ The new script uses a separate identity. It starts with empty history and defaul
 
 Click the down arrow once to save a post. The button spins during the download and changes to a check when saved or previously downloaded. **Shift-click** saves another copy. Hover over an error icon for details. Retry a partial gallery normally to skip completed files.
 
+Photo galleries process the first file on its own, then download up to three files at once across the tab. Filenames keep the original slide order. Cancelling a file stops new downloads for that gallery. Files already in progress may finish. Galleries that include video download one file at a time.
+
 Open **Social Downloads · Visible posts and settings** in Tampermonkey's menu, or press **Alt + Shift + D** (Option + Shift + D on Mac). The panel lists detected posts in view, including those with no suitable action row. Download individual posts or the visible batch. Use **Stop after current post** to stop the queue. Keep the tab open while the batch runs. Press Escape to close the panel.
 
 Use **Download settings** to choose a folder for each site or clear duplicate history. Folder names default to `reddit`, `x`, `instagram` and `pinterest`. The manager and browser decide where files are stored. Clearing history leaves existing files alone.
@@ -38,3 +40,5 @@ When a file is missing, open the post, let the slides load or play the clip, the
 Use Node.js 20 or newer. Run `npm ci`, edit `src/`, then run `npm run build` and `npm run verify`. The verification command checks linting, formatting, unit tests and the committed userscript. Commit the updated `social-downloads.user.js` alongside source changes.
 
 Run `npm run test:firefox` with Firefox and geckodriver installed. Set `GECKODRIVER` to the executable if it is outside PATH. The offline suite runs the bundled code against local fixtures with simulated manager APIs. See [distribution and live testing](DISTRIBUTION.md).
+
+Run `npm run benchmark` after building to measure feed updates and simulated gallery downloads. See [performance results and reproduction steps](PERFORMANCE.md).
