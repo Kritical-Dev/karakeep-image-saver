@@ -1,18 +1,8 @@
-# Firefox distribution
+# Releasing Social Downloads
 
-Run `npm ci` and `npm run verify` on a clean checkout. The package at
-`dist/social-downloads-<version>.xpi` is an unsigned ZIP with
-`manifest.json` at its root. Test it with **Load Temporary Add-on** in Firefox.
-The build runs locally and does not publish anything.
+The only installable artifact is `social-downloads.user.js`. The build derives its version from `package.json` and its site and connection permissions from `src/sites.js`. There is no extension signing step.
 
-Before distributing a build, use Mozilla’s [signing process](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/).
-For private distribution, choose the unlisted, self-distributed option at
-[Mozilla Add-ons](https://addons.mozilla.org/developers/). Upload the built package.
-Provide the matching source, package lock and build instructions for review.
-Use the signed XPI returned by Mozilla for normal installation. Keep the
-extension ID stable and increment the version in both npm files for updates.
-
-To reproduce the package contents, use the Node and npm toolchain described
-in [README.md](README.md). Run `npx web-ext lint --source-dir dist/firefox`
-for Mozilla’s extension validation. The optional live test is separate from
-the offline build and is not required for packaging.
+1. Update the version, lockfile and changelog. Run `npm ci`, `npm run build`, `npm run verify` and `npm run test:firefox`. Review permission changes in the generated header.
+2. In a disposable Firefox profile with Tampermonkey, install the complete file. Turn off other copies. Check the menu and keyboard shortcut, one action per post, a saved file, a skipped repeat, Shift-click, folder changes, batching and history clearing.
+3. Check the [Warframe comments post](https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/) and Reddit Home in Card and Compact views. Try a public X post, an Instagram carousel and a Pinterest grid. Verify media types and sizes in Downloads. Record login gates separately from successful tests.
+4. Commit the script, source, tests and documentation together. Only distribute a reviewed build. Use a raw HTTPS URL ending in `.user.js` for direct installation.

@@ -1,10 +1,10 @@
 {
-  "name": "social-downloads-firefox",
-  "version": "1.1.2",
+  "name": "social-downloads-userscript",
+  "version": "2.0.0",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "description": "Local media downloads for Firefox",
+  "description": "Download photos, galleries and videos from Reddit, X, Instagram and Pinterest.",
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
@@ -13,7 +13,7 @@
     "lint": "oxlint src test tools build.mjs",
     "format": "oxfmt src test tools build.mjs",
     "format:check": "oxfmt --check src test tools build.mjs",
-    "verify": "npm run lint && npm run format:check && npm test && npm run build && npm run check",
+    "verify": "npm run lint && npm run format:check && npm test && npm run check",
     "test:firefox": "npm run build && node tools/firefox-smoke.mjs"
   },
   "devDependencies": {

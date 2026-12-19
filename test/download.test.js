@@ -1,11 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { download } from "../src/download.js";
 
-const sender = {
-  url: "https://www.reddit.com/r/Warframe/",
-  tab: { id: 1 },
-  frameId: 0,
-};
 const url = "https://i.redd.it/picture.png";
 const post = {
   site: "reddit",
@@ -13,200 +9,178 @@ const post = {
   id: "abc",
   items: [{ kind: "image", urls: [url] }],
 };
-let send, changed, lookup, probes, downloads, db, click, menu;
-const settings = { folders: { reddit: "Art" } };
-globalThis.browser = {
-  menus: {
-    create(options) {
-      menu = options;
-    },
-    onClicked: {
-      addListener(fn) {
-        click = fn;
-      },
-    },
-  },
-  runtime: {
-    onInstalled: {
-      addListener(fn) {
-        fn();
-      },
-    },
-    onMessage: {
-      addListener: (fn) => {
-        send = fn;
-      },
-    },
-  },
-  downloads: {
-    onChanged: {
-      addListener: (fn) => {
-        changed = fn;
-      },
-    },
-    onErased: { addListener() {} },
-    async download(options) {
-      downloads.push(options);
-      return downloads.length;
-    },
-    async search({ id }) {
-      return [{ id, state: lookup }];
-    },
-  },
-  storage: {
-    local: {
-      get: async (key) => ({ [key]: db[key] }),
-      set: async (values) => Object.assign(db, values),
-    },
-  },
-};
-await import("../src/background.js");
+let db, requests, downloads, response;
 test.beforeEach(() => {
-  lookup = "complete";
-  probes = [];
+  globalThis.location = { href: "https://www.reddit.com/r/Warframe/" };
+  db = { "folder.reddit": "Art" };
+  requests = [];
   downloads = [];
-  db = { ...settings };
-  globalThis.fetch = async (url, options) => {
-    probes.push(url);
-    assert.equal(options.credentials, "omit");
+  globalThis.GM_getValue = (key, fallback) => db[key] ?? fallback;
+  globalThis.GM_setValue = (key, value) => {
+    db[key] = value;
+  };
+  response = () => [200, "image/png"];
+  globalThis.GM_xmlhttpRequest = (options) => {
+    requests.push(options);
+    assert.equal(options.anonymous, true);
     assert.equal(options.redirect, "error");
-    return new Response(null, { headers: { "content-type": "image/png" } });
+    const [status, type, body] = response(options);
+    options.onload({
+      status,
+      responseHeaders: "Content-Type: " + type + "; charset=UTF-8",
+      responseText: JSON.stringify(body),
+    });
+  };
+  globalThis.GM_download = (options) => {
+    downloads.push(options);
+    options.onload();
   };
 });
-const run = (p = post, source = sender, force = false) =>
-  send({ type: "download", post: p, force }, source);
-test("the background rejects cross-site, subframe and forged media requests", async () => {
-  for (const source of [
-    { ...sender, frameId: 1 },
-    { ...sender, url: "https://x.com/" },
-    { ...sender, tab: null },
-  ]) {
-    assert.ok((await run(post, source)).error);
-  }
-  assert.ok(
-    (
-      await run({
-        ...post,
-        items: [{ kind: "image", urls: ["https://bad.example/x.jpg"] }],
-      })
-    ).error,
+test("rejects cross-site and forged requests before making a connection", async () => {
+  await assert.rejects(download({ ...post, site: "x" }));
+  await assert.rejects(
+    download({
+      ...post,
+      items: [{ kind: "image", urls: ["https://bad.example/x.jpg"] }],
+    }),
   );
-  assert.equal(probes.length, 0);
+  assert.equal(requests.length, 0);
   assert.equal(downloads.length, 0);
 });
-test("only completed files enter duplicate history, with explicit re-download", async () => {
-  assert.equal((await run()).saved, 1);
-  assert.deepEqual(downloads, [
-    {
-      url,
-      filename: "Art/Picture - abc.png",
-      conflictAction: "uniquify",
-      saveAs: false,
-    },
-  ]);
-  assert.equal((await run()).skipped, 1);
-  assert.equal(downloads.length, 1);
-  assert.equal((await run(post, sender, true)).saved, 1);
+test("only completed files enter history and force saves a second copy", async () => {
+  assert.equal((await download(post)).saved, 1);
+  assert.equal((await download(post)).skipped, 1);
+  assert.equal((await download(post, true)).saved, 1);
   assert.equal(downloads.length, 2);
+  assert.equal(downloads[0].name, "Art/Picture - abc.png");
+  assert.equal(downloads[0].conflictAction, "uniquify");
   assert.equal(db.recent.length, 1);
-  assert.equal(db.recent[0].includes("picture"), false);
+  assert.match(db.recent[0], /^[0-9a-f]{32}$/);
 });
-test("concurrent requests share one in-flight download and await Firefox", async () => {
-  lookup = "in_progress";
-  const both = Promise.all([run(), run()]);
-  while (!downloads.length)
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(db.recent, undefined);
-  changed({ id: 1, state: { current: "complete" } });
-  await both;
-  assert.equal(downloads.length, 1);
-  assert.equal(db.recent.length, 1);
-});
-test("interrupted files can be retried", async () => {
-  lookup = "interrupted";
-  assert.equal((await run()).failed, 1);
-  assert.equal(db.recent, undefined);
-  lookup = "complete";
-  assert.equal((await run()).saved, 1);
-});
-test("HTML returned for an original falls back to the preview", async () => {
-  const preview = "https://preview.redd.it/picture.png?width=640";
-  globalThis.fetch = async (src) =>
-    new Response(null, {
-      headers: { "content-type": src === preview ? "image/png" : "text/html" },
-    });
-  const response = await run({
-    ...post,
-    items: [{ kind: "image", urls: [preview] }],
+test("concurrent clicks share a transfer and wait for completion", async () => {
+  let started;
+  const ready = new Promise((resolve) => {
+    started = resolve;
   });
-  assert.equal(response.saved, 1);
+  globalThis.GM_download = (o) => {
+    downloads.push(o);
+    started();
+  };
+  const both = Promise.all([download(post), download(post)]);
+  await ready;
+  assert.equal(db.recent, undefined);
+  downloads[0].onload();
+  assert.deepEqual((await both).map((r) => r.saved).sort(), [0, 1]);
+  assert.equal(downloads.length, 1);
+});
+test("cancel stops a gallery without recording or retrying it", async () => {
+  const ok = GM_download;
+  globalThis.GM_download = (o) => {
+    downloads.push(o);
+    o.onerror({
+      error: "not_succeeded",
+      details: { current: "USER_CANCELED" },
+    });
+  };
+  const result = await download({
+    ...post,
+    items: [...post.items, { kind: "image", urls: [url + "2.png"] }],
+  });
+  assert.match(result.error, /cancelled/);
+  assert.equal(downloads.length, 1);
+  assert.equal(db.recent, undefined);
+  globalThis.GM_download = ok;
+  assert.equal((await download(post)).saved, 1);
+});
+test("blocked extensions surface actionable errors", async () => {
+  globalThis.GM_download = (o) => o.onerror({ error: "not_whitelisted" });
+  assert.match((await download(post)).error, /png.*Tampermonkey/);
+  assert.equal(db.recent, undefined);
+});
+test("a non-image original falls back to the displayed preview", async () => {
+  const preview = "https://preview.redd.it/picture.png?width=640";
+  response = (o) => [200, o.url === preview ? "image/png" : "text/html"];
+  await download({ ...post, items: [{ kind: "image", urls: [preview] }] });
   assert.equal(downloads[0].url, preview);
 });
-
-test("Pinterest tries the original first and saves the next available size on failure", async () => {
-  const source = "https://i.pinimg.com/236x/aa/bb/cc/test.jpg";
-  globalThis.fetch = async (src) => {
-    probes.push(src);
-    return new Response(null, {
-      status: src.includes("originals") ? 404 : 206,
-      headers: { "content-type": "image/jpeg" },
-    });
-  };
-  const response = await run(
-    {
-      site: "pinterest",
-      title: "A pin",
-      id: "42",
-      items: [{ kind: "image", urls: [source] }],
-    },
-    { ...sender, url: "https://www.pinterest.com/pin/42/" },
-  );
-  assert.equal(response.saved, 1);
-  assert.deepEqual(probes, [
-    source.replace("236x", "originals"),
-    source.replace("236x", "1200x"),
-  ]);
-  assert.equal(downloads[0].filename, "pinterest/A pin - 42.jpg");
-});
-test("one failed gallery slide does not prevent later downloads", async () => {
-  const items = [
-    { kind: "image", urls: ["https://i.redd.it/bad.png"] },
-    ...post.items,
+test("Pinterest tries the next size and supports hosts that reject HEAD", async () => {
+  location.href = "https://www.pinterest.com/pin/42/";
+  const src = "https://i.pinimg.com/236x/aa/bb/cc/test.jpg";
+  response = (o) => [
+    o.url.includes("originals") ? 404 : o.method === "HEAD" ? 405 : 206,
+    "image/jpeg",
   ];
-  globalThis.fetch = async (src) =>
-    new Response(null, {
-      status: src === url ? 200 : 403,
-      headers: { "content-type": "image/png" },
-    });
-  const result = await run({ ...post, items });
+  await download({
+    site: "pinterest",
+    title: "A pin",
+    id: "42",
+    items: [{ kind: "image", urls: [src] }],
+  });
+  assert.deepEqual(
+    requests.map((o) => o.method),
+    ["HEAD", "HEAD", "GET"],
+  );
+  assert.equal(requests[2].headers.Range, "bytes=0-511");
+  assert.equal(downloads[0].name, "pinterest/A pin - 42.jpg");
+  assert.equal(downloads[0].url, src.replace("236x", "1200x"));
+});
+test("a failed slide preserves numbering and only missing slides retry", async () => {
+  response = (o) => [o.url === url ? 200 : 404, "image/png"];
+  const gallery = {
+    ...post,
+    items: [
+      { kind: "image", urls: ["https://i.redd.it/bad.png"] },
+      ...post.items,
+    ],
+  };
+  const result = await download(gallery);
   assert.equal(result.saved, 1);
   assert.equal(result.failed, 1);
-  assert.equal(downloads[0].filename, "Art/Picture - abc-02.png");
+  assert.equal(downloads[0].name, "Art/Picture - abc-02.png");
+  response = () => [200, "image/png"];
+  assert.equal((await download(gallery)).skipped, 1);
+  assert.equal(downloads[1].name, "Art/Picture - abc-01.png");
 });
 
-test("only an explicit Firefox media-menu click can save an unlisted HTTPS file", async () => {
-  const info = {
-    menuItemId: menu.id,
-    mediaType: "image",
-    pageUrl: "https://community.example/post",
-    srcUrl: "https://cdn.example/photo.jpg",
-  };
-  assert.deepEqual(menu.contexts, ["image", "video"]);
-  for (const overrides of [
-    { menuItemId: "other" },
-    { mediaType: "audio" },
-    { pageUrl: "file:///local" },
-    { srcUrl: "javascript:alert(1)" },
-    { srcUrl: "blob:https://example.com/abc" },
-    { srcUrl: "https://username@host.example/img.jpg" },
-  ])
-    await click({ ...info, ...overrides });
-  assert.equal(downloads.length, 0);
-  assert.ok(
-    (await run({ ...post, items: [{ kind: "image", urls: [info.srcUrl] }] }))
-      .error,
+test("mixed X galleries retain photos while resolving the best matching video", async () => {
+  location.href = "https://x.com/example/status/123456";
+  const photo = "https://pbs.twimg.com/media/test.jpg";
+  const video = "https://video.twimg.com/clip.mp4";
+  response = ({ url }) =>
+    url.startsWith("https://cdn.syndication.twimg.com/")
+      ? [
+          200,
+          "application/json",
+          {
+            mediaDetails: [
+              { type: "photo", media_url_https: photo },
+              {
+                type: "video",
+                video_info: { variants: [{ url: video, bitrate: 12000 }] },
+              },
+            ],
+          },
+        ]
+      : [200, url === video ? "video/mp4" : "image/jpeg"];
+  const progress = [];
+  const result = await download(
+    {
+      site: "x",
+      id: "123456",
+      title: "Mixed gallery",
+      needsVideo: true,
+      items: [{ kind: "image", urls: [photo] }],
+    },
+    false,
+    (i, n) => progress.push([i, n]),
   );
-  await click(info);
-  assert.deepEqual(downloads, [{ url: info.srcUrl, saveAs: true }]);
-  assert.equal(probes.length, 0);
+  assert.equal(result.saved, 2);
+  assert.deepEqual(progress, [
+    [1, 2],
+    [2, 2],
+  ]);
+  assert.deepEqual(
+    downloads.map((o) => o.name),
+    ["x/Mixed gallery - 123456-01.jpg", "x/Mixed gallery - 123456-02.mp4"],
+  );
 });

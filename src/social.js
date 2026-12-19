@@ -2,6 +2,7 @@ import {
   dedupe,
   imageItem,
   instagramId,
+  instagramGallery,
   instagramMedia,
   videoItem,
 } from "./media.js";
@@ -129,7 +130,7 @@ export function tweets() {
     if (!items.length && !(video && id)) continue;
     list.push(
       group(tweet, xActions(tweet), "x", id, title, items, {
-        needsVideo: Boolean(video && !direct && !items.length),
+        needsVideo: Boolean(video && !direct),
       }),
     );
   }
@@ -186,6 +187,15 @@ function instagramTarget(owner, row, corner = false) {
   target.corner = corner;
   target.read = async () => {
     const current = igInfo(owner);
+    if (current.id !== info.id)
+      throw new Error("Post changed. Refresh the list.");
+    if (current.id && !location.pathname.startsWith("/stories/")) {
+      const items = instagramGallery(
+        current.id,
+        document.querySelectorAll('script[type="application/json"]'),
+      );
+      if (items.length) return { ...target.data, items };
+    }
     if (
       current.mediaId &&
       (current.hasVideo ||
@@ -224,12 +234,15 @@ export function instagramPosts() {
     const row = control?.parentElement?.parentElement;
     if (!row || row.closest("nav,header")) continue;
     let owner = row.closest("article") || row;
-    // Public detail pages put media and the comment panel in sibling columns.
+    // The comments column may contain large reaction GIFs. Only stop at a
+    // wrapper with an eligible post photo or player in the adjacent column.
     while (
       owner &&
       !owner.matches("body,main") &&
       !owner.querySelector("video") &&
-      ![...owner.querySelectorAll("img")].some(usable)
+      ![...owner.querySelectorAll("img")].some(
+        (img) => usable(img) && imageItem("instagram", img),
+      )
     )
       owner = owner.parentElement;
     if (owner && !owner.matches("body,main") && !cards.has(owner))

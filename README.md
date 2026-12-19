@@ -1,129 +1,40 @@
-# Social Downloads for Firefox
+# Social Downloads
 
-Save images and direct video files from 30 social, messaging and photography
-sites into Firefox’s Downloads folder. The extension runs locally. It needs
-no userscript manager, server, API key or external conversion program.
+[Social Downloads](social-downloads.user.js) is a single Tampermonkey userscript for **Reddit, X/Twitter, Instagram and Pinterest**. Save photos, galleries and direct videos locally. No Karakeep account, external server, build step or separate Social Downloads extension is needed.
 
-## Try the development build
+## Install in Firefox
 
-1. Use desktop Firefox 142 or later. Disable the previous userscript if it
-   is still installed so that you see only the extension’s controls.
-2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary
-   Add-on**. Select `dist/social-downloads-1.1.2.xpi` or the generated
-   `dist/firefox/manifest.json`.
-3. Reload any tabs that were already open. If prompted, grant site access
-   for the sites you use. Open Firefox’s Extensions menu and pin
-   **Social Downloads** for quick access.
+1. Disable the previous Social Downloads extension and any older Karakeep image saver script to avoid duplicate controls.
+2. Open the [userscript](social-downloads.user.js). In Tampermonkey's dashboard, create a new script, replace the editor contents with the entire file (including the header), and save. A raw `.user.js` URL can also open Tampermonkey's installer.
+3. Reload existing tabs. For subfolders inside Downloads, select **Browser API** as Tampermonkey’s download mode and allow downloads if prompted.
 
-[Temporary installation](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
-lasts until Firefox restarts. A regular installation on Firefox Release needs
-a [Mozilla-signed package](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/).
-See [distribution notes](DISTRIBUTION.md).
+The new script uses a separate identity. It starts with empty history and default folders. It does not import old credentials or settings.
 
-## Use it
+## Save media
 
-Look for the down arrow over a tray. It comes first in Reddit's action bar
-and follows the other actions on X and Instagram. A green check indicates completion or an
-existing download. Hover over a red icon to read the error. **Shift-click**
-to save another copy. Firefox’s download panel shows progress and lets you
-cancel transfers.
+Click the down arrow once to save a post. The button spins during the download and changes to a check when saved or previously downloaded. **Shift-click** saves another copy. Hover over an error icon for details. Retry a partial gallery normally to skip completed files.
 
-The toolbar popup lists posts in the viewport, including detected posts
-whose action bars are missing. Choose a post or **Download visible posts**.
-The batch stays in the tab when the popup closes. Keep that tab open.
-Use **Refresh posts** after scrolling.
+Open **Social Downloads · Visible posts and settings** in Tampermonkey's menu, or press **Alt + Shift + D** (Option + Shift + D on Mac). The panel lists detected posts in view, including those with no suitable action row. Download individual posts or the visible batch. Use **Stop after current post** to stop the queue. Keep the tab open while the batch runs. Press Escape to close the panel.
 
-On other HTTPS sites, or when a post has no button, right-click a direct
-image or video and select **Save media with Social Downloads…**. Firefox
-asks where to save that one file. This shortcut uses the exact media URL
-from Firefox and skips automatic filenames, quality selection and history.
-It needs a directly accessible HTTPS file and an available media context menu.
+Use **Download settings** to choose a folder for each site or clear duplicate history. Folder names default to `reddit`, `x`, `instagram` and `pinterest`. The manager and browser decide where files are stored. Clearing history leaves existing files alone.
 
-Under **Download settings**, choose a site and name its subfolder. Each
-defaults to its site identifier, such as `Downloads/reddit/` or
-`Downloads/bluesky/`. File names use the title, post identifier when
-available and a number for each gallery item. Firefox handles name collisions.
-Clearing duplicate history leaves the files on disk.
-
-## Site coverage
-
-The extension prefers the post action bar. Where a site has no suitable
-row, it can put a single icon on an individual media tile. If neither
-location fits, use the toolbar popup. On grid pages the available file
-can be a preview. Open the detail page to check for a larger copy.
-
-| Site | What to expect |
+| Site | Placement and media |
 | --- | --- |
-| Reddit | One icon at the start of the action bar in Card, Compact and comments views. Old Reddit uses the links under the post. Handles images, galleries, GIFs, packaged MP4s and recognized RedGIFs clips. |
-| X / Twitter | The post action row handles photos and video. Images try the original size first. Videos can use the public post metadata when the player has no direct file. |
-| Instagram | The action row or grid thumbnail handles photos, carousels, stories and reels. Available slides and MP4s depend on what the page and the current session expose. |
-| Pinterest | Pin controls or an icon on the thumbnail. Tries original images and falls back to smaller copies. Videos need a direct file. |
-| Bluesky, Mastodon | Feed images and direct files. Tries full-size images first when available. |
-| Facebook | Look beside Like and Comment on posts and in the photo viewer. Photos grids have one icon per supported thumbnail. Open a photo for a larger copy. Videos need a direct file. |
-| Threads, TikTok, Tumblr, LinkedIn | Rendered post photos and direct video sources. Play the clip or open the post to load more media. |
-| YouTube | Community post images only. Video playback and Shorts are outside this module. |
-| Pixelfed, Lemmy, Truth Social, VK, Weibo | Media in supported post layouts on recognized hosts. |
-| Discord, Telegram | Direct Discord attachments and public Telegram channel previews on `t.me`. Signed links can expire. |
-| Flickr, 500px, Unsplash, Pexels | Photo streams, galleries and individual images on supported pages. |
-| Imgur, Tenor, GIPHY | Rendered gallery images, animations and direct clips. GIPHY can try the original GIF. |
-| DeviantArt, ArtStation, Behance, Dribbble | Artwork tiles and rendered project media. |
+| Reddit | One icon at the start of the action row for Card, Compact and comments views. Old Reddit uses the links under the post. Supports images, galleries, GIFs, packaged MP4s and recognized RedGIFs clips. |
+| X / Twitter | The post action bar handles photos and video. Images try original size first. Videos may use public post metadata if the player has no direct file. |
+| Instagram | Action bar or grid thumbnail for photos, carousels, stories and reels. Available files depend on the current session and rendered slides. |
+| Pinterest | Pin controls or thumbnail. Tries the original image, then smaller copies. Direct video files only. |
 
-Mastodon, Pixelfed and Lemmy have many independent servers. The integrated
-modules cover the hosts listed in [the network registry](src/networks.js).
-Use the right-click command for direct files on other servers.
+When a file is missing, open the post, let the slides load or play the clip, then refresh the panel. Sign-in screens, unsupported embeds and stream-only players can limit availability. Separate audio and video tracks are not combined, so some fallback videos can be silent.
 
-The extension does not combine separate audio and video tracks. A Reddit
-fallback stream may be silent. Sign-in requirements, unavailable files,
-stream-only players, site layout changes and unsupported third-party embeds
-can limit downloads. For incomplete galleries, open the post and let the
-remaining slides load. External article thumbnails are not Reddit photos.
+## Privacy
 
-## Permissions and privacy
-
-- **Downloads** starts file transfers and monitors completion. **Storage**
-  holds folder names and up to 2,000 local hashes for duplicate detection.
-  Removing files outside the extension does not reset this history.
-- **Menus** adds the right-click command for a user-selected image or video.
-  No content script runs on unlisted sites.
-- Host access is scoped to supported sites, media CDNs and the metadata
-  services listed in `src/sites.js` and `src/networks.js`. Page inspection happens locally.
-  Requests for media and metadata begin when you request a download.
-- Reddit and Instagram metadata requests can use the active site's session.
-  Public X and RedGIFs lookups send the corresponding post or clip ID to
-  their services. Media probes omit credentials. The actual transfers use
-  Firefox's native download manager. There is no analytics service or upload
-  destination.
+- The script runs in top-level HTTPS tabs matching the four sites in [the registry](src/sites.js). It loads no external code and sends no analytics.
+- The script checks candidate files against site-specific media hosts. It requests media or post metadata when you choose to download. Instagram and Reddit can use your existing same-site session. Instagram photos may use Facebook’s media CDN. The script does not run on Facebook pages.
+- Tampermonkey stores your folder preferences and up to 2,000 hashed media identifiers for duplicate detection. The script does not store post text or signed URLs in its history. Browser download history and saved filenames are separate.
 
 ## Development
 
-Use Node.js 20 or newer, npm, `zip` and `unzip`.
+Use Node.js 20 or newer. Run `npm ci`, edit `src/`, then run `npm run build` and `npm run verify`. The verification command checks linting, formatting, unit tests and the committed userscript. Commit the updated `social-downloads.user.js` alongside source changes.
 
-```sh
-npm ci
-npm run verify
-```
-
-Verification runs lint, formatting checks, unit tests, the extension build
-and a byte comparison of the generated files with the package. Only the
-manifest, bundled scripts and popup assets go into the XPI.
-
-For an optional live check, install Firefox and put Mozilla’s
-[geckodriver](https://github.com/mozilla/geckodriver/releases) on PATH or
-set the `GECKODRIVER` environment variable. Run `npm run test:firefox`.
-This launches a temporary profile and checks X action-bar alignment and the
-download click area on a local test page. It checks all 30 modules against
-local examples at 620 and 320 pixels in light and dark layouts. The checks
-cover visibility, hit testing, alignment, restoration after removal and
-intercepted save messages. The test then visits the public
-[Warframe regression post](https://www.reddit.com/r/Warframe/comments/1yl7fd5/i_went_to_test_new_cascade_its_a_troll_mode/),
-checks alignment and spacing beside the vote button, removes the download
-control, and clicks it once the extension restores it. The
-test verifies the resulting PNG dimensions and removes its test download.
-It depends on Reddit serving the post and the original image.
-
-The content script in `src/content.js` maintains controls and the popup's
-visible-post list. Site discovery lives in `src/reddit.js` and
-`src/social.js`, with the additional site layouts in `src/networks.js` and
-the shared collector in `src/collect.js`. The background script validates requests, probes candidate
-files and tracks Firefox download events. `src/media.js` handles URL variants,
-metadata and filenames. `build.mjs` generates the Manifest V3 package.
+Run `npm run test:firefox` with Firefox and geckodriver installed. Set `GECKODRIVER` to the executable if it is outside PATH. The offline suite runs the bundled code against local fixtures with simulated manager APIs. See [distribution and live testing](DISTRIBUTION.md).

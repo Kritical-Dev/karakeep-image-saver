@@ -7,6 +7,7 @@ import {
   dedupe,
   imageItem,
   instagramId,
+  instagramGallery,
   instagramMedia,
   item,
   pathFor,
@@ -189,6 +190,32 @@ test("Instagram picks the widest responsive image and carousel video", () => {
   );
   assert.equal(instagramId("AAAAB"), "1");
   assert.equal(instagramId("../id"), undefined);
+});
+test("Instagram recovers all slides for the selected post only", () => {
+  const base = "https://scontent.cdninstagram.com/";
+  const slides = Array.from({ length: 7 }, (_, i) => ({
+    image_versions2: { candidates: [{ url: base + i + ".jpg" }] },
+  }));
+  const script = (...posts) => ({
+    textContent: JSON.stringify({ payload: [{ posts }] }),
+  });
+  const current = { code: "Post42", carousel_media: slides };
+  const other = { code: "Post420", carousel_media: slides.slice(2) };
+  const found = instagramGallery("Post42", [
+    { textContent: '{"carousel_media":"Post42"' },
+    script(current, other),
+  ]);
+  assert.deepEqual(
+    found.map((item) => item.urls[0]),
+    slides.map((_, i) => base + i + ".jpg"),
+  );
+  assert.deepEqual(instagramGallery("Post42", [script(other)]), []);
+  assert.deepEqual(
+    instagramGallery("Post42", [
+      script({ ...current, carousel_media: [...slides, {}] }),
+    ]),
+    [],
+  );
 });
 test("filenames stay inside a single chosen folder and use the returned content type", () => {
   const path = pathFor(

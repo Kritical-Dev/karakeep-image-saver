@@ -1,5 +1,3 @@
-import { networks } from "./networks.js";
-
 export const domains = {
   reddit: ["reddit.com"],
   x: ["x.com", "twitter.com"],
@@ -67,11 +65,6 @@ export const cdns = {
   instagram: ["*.cdninstagram.com", "*.fbcdn.net"],
   x: ["pbs.twimg.com", "video.twimg.com"],
 };
-for (const [site, network] of Object.entries(networks)) {
-  domains[site] = network.domains;
-  names[site] = network.name;
-  cdns[site] = network.cdns;
-}
 export const matches = Object.values(domains)
   .flat()
   .map((host) => "https://*." + host + "/*");
@@ -93,33 +86,7 @@ export function kindOf(site, value) {
     return;
   if (site === "x" && host === "pbs.twimg.com" && !path.startsWith("/media/"))
     return;
-  if (site === "discord" && !/^\/attachments\/\d+\/\d+\//.test(path)) return;
-  if (site === "truthsocial" && host.endsWith(".cdn.rumble.cloud"))
-    return /^\/video\/.+\.mp4$/i.test(path) ? "video" : undefined;
   if (/\.(?:m3u8|mpd|m4s|ts)$/i.test(path)) return;
-  if (site === "bluesky" && host === "cdn.bsky.app")
-    return /^\/img\/feed_(?:thumbnail|fullsize)\/plain\/did:[\w.:%-]+\/[\w-]+(?:@(?:jpeg|png|webp|gif))?$/.test(
-      path,
-    )
-      ? "image"
-      : undefined;
-  if (site === "linkedin") {
-    if (
-      path.startsWith("/dms/image/") &&
-      !/profile|logo|cover|avatar/i.test(path)
-    )
-      return "image";
-    if (/^\/playlist\/vid\/.+\/mp4-/.test(path)) return "video";
-    return;
-  }
-  if (site === "youtube")
-    return /^\/[\w-]+(?:=.*)?$/.test(path) ? "image" : undefined;
-  if (site === "unsplash")
-    return /^\/photo-[\w-]+$/.test(path) ? "image" : undefined;
-  if (site === "tiktok" && url.searchParams.get("mime_type") === "video_mp4")
-    return "video";
-  if (site === "telegram" && /^\/file\/[\w-]+$/.test(path)) return "image";
-  if (site === "giphy" && !path.startsWith("/media/")) return;
   if (
     /\.(?:mp4|webm|m4v|mov)$/i.test(path) ||
     url.searchParams.get("format") === "mp4" ||

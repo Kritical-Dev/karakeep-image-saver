@@ -1,5 +1,12 @@
 # Social Downloads
 
+## 2.0.0 — 2026-12-18
+
+- Return to a single Tampermonkey userscript for Reddit, X/Twitter, Instagram and Pinterest. Retire the Firefox package, browser-wide context menu and 26 additional site modules.
+- Keep site-specific action icons, direct downloads, gallery numbering, per-site folders and duplicate detection.
+- Open visible posts and settings from the Tampermonkey menu or Alt + Shift + D. A batch can stop after its current post.
+- Use a new script identity with no import of previously stored settings or credentials.
+
 ## 1.1.2 — 2026-12-16
 
 - Show the Facebook download icon beside Like and Comment on feed posts and in the photo viewer. Keep it out of the reaction counts and nested comments.

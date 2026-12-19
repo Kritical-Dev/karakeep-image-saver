@@ -1,4 +1,4 @@
-// All sizes use the same 24-unit drawing, including Firefox's toolbar icon.
+// All sizes use the same 24-unit drawing, including the download panel.
 export const glyphs = {
   ready: "M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4",
   busy: "M20 12a8 8 0 1 1-8-8",

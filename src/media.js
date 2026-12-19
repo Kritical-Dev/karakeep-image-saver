@@ -13,24 +13,6 @@ export function variants(site, value) {
   const src = unescapeUrl(value);
   if (!kindOf(site, src)) return [];
   const url = asURL(src);
-  if (site === "bluesky" && url.hostname === "cdn.bsky.app")
-    return unique([src.replace("/feed_thumbnail/", "/feed_fullsize/"), src]);
-  if (site === "mastodon" && url.pathname.includes("/media_attachments/"))
-    return unique([src.replace("/small/", "/original/"), src]);
-  if (
-    site === "giphy" &&
-    /\/media\/[\w-]+\/[\w-]+\.(webp|gif)$/.test(url.pathname)
-  )
-    return unique([
-      src.replace(url.pathname, url.pathname.replace(/[^/]+$/, "giphy.gif")),
-      src,
-    ]);
-  if (site === "discord" && url.hostname === "media.discordapp.net") {
-    url.hostname = "cdn.discordapp.com";
-    for (const key of ["width", "height", "format", "quality"])
-      url.searchParams.delete(key);
-    return unique([url.href, src]);
-  }
   if (
     site === "reddit" &&
     url.hostname === "preview.redd.it" &&
@@ -175,6 +157,42 @@ export function instagramMedia(info) {
       ]);
     }),
   );
+}
+
+// Instagram only mounts a few slides at a time. The initial page can include
+// the entire carousel alongside unrelated recommendations. Never mix posts.
+export function instagramGallery(code, scripts) {
+  if (!/^[\w-]{5,16}$/.test(code || "")) return [];
+  for (const script of scripts) {
+    const text = script.textContent;
+    if (
+      text.length > 5_000_000 ||
+      !text.includes(code) ||
+      !text.includes('"carousel_media"')
+    )
+      continue;
+    try {
+      const stack = [JSON.parse(text)];
+      while (stack.length) {
+        const value = stack.pop();
+        if (
+          value.code === code &&
+          Array.isArray(value.carousel_media) &&
+          value.carousel_media.length > 1 &&
+          value.carousel_media.length <= 100
+        ) {
+          const files = instagramMedia(value);
+          if (files.length === value.carousel_media.length) return files;
+        }
+        for (const child of Object.values(value)) {
+          if (child && typeof child === "object") stack.push(child);
+        }
+      }
+    } catch {
+      // Ignore malformed or incomplete page data and try the regular lookup.
+    }
+  }
+  return [];
 }
 export function instagramId(code) {
   const chars =

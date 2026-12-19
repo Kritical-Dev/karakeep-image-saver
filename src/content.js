@@ -1,27 +1,26 @@
 import controlStyles from "./control.css";
 import { glyphs, icon } from "./icon.js";
 import { siteOf } from "./sites.js";
-import { networkPosts } from "./collect.js";
-import { networks } from "./networks.js";
+import { download } from "./download.js";
+import { createPanel } from "./panel.js";
 import { redditPosts } from "./reddit.js";
 import { instagramPosts, pins, tweets } from "./social.js";
 
 const site = siteOf(location.href);
-const collect =
-  {
-    reddit: redditPosts,
-    x: tweets,
-    instagram: instagramPosts,
-    pinterest: pins,
-  }[site] ||
-  (networks[site] && (() => networkPosts(site)));
+const collect = {
+  reddit: redditPosts,
+  x: tweets,
+  instagram: instagramPosts,
+  pinterest: pins,
+}[site];
 const entries = new Map();
 const marker = "data-social-download";
-let sequence = 0;
+let panel;
 
 function render(entry, state, label) {
   entry.state = state;
   entry.label = label;
+  panel?.update(entry);
   const { button, path } = entry;
   if (!button) return;
   button.title = label;
@@ -37,7 +36,7 @@ function mount(entry) {
   const oldReddit =
     site === "reddit" && entry.target.owner.matches(".thing.link");
   host.setAttribute(marker, oldReddit ? "old-reddit" : site);
-  host.toggleAttribute("data-feed-action", Boolean(networks[site]));
+
   if (slot) host.slot = slot;
   host.toggleAttribute("data-corner", Boolean(corner));
   const root = host.attachShadow({ mode: "closed" });
@@ -62,14 +61,20 @@ function mount(entry) {
   else container.append(host);
 }
 async function save(entry, force = false) {
+  if (
+    !entry.target.owner.isConnected ||
+    entries.get(entry.target.owner) !== entry
+  )
+    return { error: "Post changed. Refresh the list." };
   if (entry.state === "busy") return { error: "Already downloading." };
   render(entry, "busy", "Downloading…");
   try {
     const post = await entry.target.read();
-    const result = await browser.runtime.sendMessage({
-      type: "download",
-      post,
-      force,
+    if (post.id && entry.target.data.id && post.id !== entry.target.data.id)
+      throw new Error("Post changed. Refresh the list.");
+    const result = await download(post, force, (index, count) => {
+      entry.fileCount = count;
+      render(entry, "busy", "Downloading file " + index + " of " + count + "…");
     });
     if (result.error) render(entry, "error", result.error + " Click to retry.");
     else
@@ -101,7 +106,6 @@ function scan() {
       entry?.host?.remove();
       entry = {
         key,
-        uid: String(++sequence),
         target,
         state: "ready",
         label: "Download " + target.data.kind.toLowerCase(),
@@ -121,15 +125,6 @@ function scan() {
       entry.host.toggleAttribute("data-corner", Boolean(target.corner));
       if (entry.host.slot !== (target.slot || ""))
         entry.host.slot = target.slot || "";
-    }
-    if (entry.host && networks[site]) {
-      const { appearance } = target;
-      const style = entry.button.style;
-      style.setProperty("--action-color", appearance?.color || "");
-      style.setProperty(
-        "--action-size",
-        appearance ? appearance.size + "px" : "",
-      );
     }
   }
   for (const [owner, entry] of entries) {
@@ -163,75 +158,82 @@ function visible() {
     );
   });
 }
-browser.runtime.onMessage.addListener((message, sender) => {
-  if (sender.id !== browser.runtime.id) return;
-  if (message.type === "list") {
-    scan();
-    const posts = visible().map(({ uid, state, label, target }) => ({
-      uid,
-      state,
-      label,
-      title: target.data.title.slice(0, 160),
-      kind: target.data.kind,
-    }));
-    return Promise.resolve({ site, posts });
-  }
-  if (message.type === "save") {
-    // Keep the batch in the tab so closing the popup does not cancel later posts.
-    const byId = new Map([...entries.values()].map((e) => [e.uid, e]));
-    const selection = message.ids.map((id) => byId.get(id));
-    return (async () => {
-      const results = [];
-      for (const entry of selection) {
-        if (!entry?.target.owner.isConnected)
-          results.push({
-            error: "This post has left the page. Refresh the list.",
-          });
-        else results.push(await save(entry, message.force));
+function start() {
+  panel = createPanel(
+    site,
+    () => {
+      scan();
+      return visible();
+    },
+    save,
+  );
+  GM_registerMenuCommand(
+    "Social Downloads · Visible posts and settings",
+    panel.open,
+  );
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (
+        e.isTrusted &&
+        e.altKey &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        e.code === "KeyD" &&
+        !e.repeat &&
+        !e.isComposing &&
+        !e.target.closest?.("input, textarea, select, [contenteditable=true]")
+      ) {
+        e.preventDefault();
+        panel.open();
       }
-      return results;
-    })();
-  }
-});
-const observer = new MutationObserver((records) => {
-  if (
-    records.some(
-      (r) =>
-        r.type === "attributes" ||
-        r.removedNodes.length ||
-        Array.from(r.addedNodes).some(
-          (n) => n.nodeType === 1 && !n.hasAttribute(marker),
-        ),
+    },
+    true,
+  );
+  const observer = new MutationObserver((records) => {
+    if (
+      records.some(
+        (r) =>
+          r.type === "attributes" ||
+          r.removedNodes.length ||
+          Array.from(r.addedNodes).some(
+            (n) => n.nodeType === 1 && !n.hasAttribute(marker),
+          ),
+      )
     )
-  )
-    schedule();
-});
-observer.observe(document.documentElement, {
-  childList: true,
-  subtree: true,
-  attributes: true,
-  attributeFilter: [
-    "src",
-    "srcset",
-    "href",
-    "hidden",
-    "view-type",
-    "post-type",
-    "content-href",
-    "data-lazy-src",
-    "data-src",
-    "packaged-media-json",
-    "permalink",
-    "slot",
-  ],
-});
-for (const event of [
-  "pageshow",
-  "popstate",
-  "resize",
-  "scroll",
-  "loadedmetadata",
-  "load",
-])
-  window.addEventListener(event, schedule, { capture: true, passive: true });
-if (collect) scan();
+      schedule();
+  });
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [
+      "src",
+      "srcset",
+      "href",
+      "hidden",
+      "view-type",
+      "post-type",
+      "content-href",
+      "data-lazy-src",
+      "data-src",
+      "packaged-media-json",
+      "permalink",
+      "data-testid",
+      "aria-label",
+      "slot",
+    ],
+  });
+  for (const event of [
+    "pageshow",
+    "popstate",
+    "resize",
+    "scroll",
+    "loadedmetadata",
+    "load",
+  ])
+    window.addEventListener(event, schedule, { capture: true, passive: true });
+  scan();
+}
+if (collect && window.top === window.self) start();
